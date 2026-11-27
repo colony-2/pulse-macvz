@@ -49,7 +49,7 @@ sw_vers() { echo 15.7.7; }
 sync() { :; }
 shutdown_test() { echo SHUTDOWN; }
 uuidgen_test() { echo attempt-test; }
-sleep() { if [[ $1 != 5 ]]; then command sleep "$1"; fi; }
+sleep() { if [[ $1 == 5 ]]; then echo FAILURE_LOG_GRACE; else command sleep "$1"; fi; }
 '''
             file = root / 'prepare.sh'
             file.write_text(prelude + script)
@@ -78,6 +78,9 @@ sleep() { if [[ $1 != 5 ]]; then command sleep "$1"; fi; }
         self.assertNotEqual(code, 0, output)
         self.assertFalse(ready)
         self.assertTrue(failed)
+        self.assertIn('PULSE_BASE_FAILED', output)
+        self.assertLess(output.index('PULSE_BASE_FAILED'), output.index('FAILURE_LOG_GRACE'))
+        self.assertLess(output.index('FAILURE_LOG_GRACE'), output.index('SHUTDOWN'))
 
     def test_storage_failure_marks_builder_failed(self):
         code, ready, failed, output = self.run_service('storage')

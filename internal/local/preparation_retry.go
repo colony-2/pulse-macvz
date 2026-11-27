@@ -105,6 +105,9 @@ func (b *Client) RetryPreparation(ctx context.Context, name, uid string) (bool, 
 	if !stopped {
 		return true, nil
 	}
+	if err = b.archivePreparationLogs(name, uid); err != nil {
+		return false, err
+	}
 	if saved.UID != uid {
 		if saved.Count >= 2 {
 			return false, nil

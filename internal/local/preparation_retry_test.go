@@ -50,6 +50,9 @@ func TestPreparationRetryBudgetSurvivesDeletionAndRestart(t *testing.T) {
 	b, m, _ := fixture(t)
 	for n, uid := range []string{"one", "two", "three"} {
 		preparedFixture(t, b, m, "base", uid, "failed")
+		if err := os.WriteFile(b.artifact("base", "events"), []byte("failure "+uid), 0600); err != nil {
+			t.Fatal(err)
+		}
 		if n == 1 {
 			b = reopenProperties(t, b, m, "")
 		}
@@ -63,6 +66,10 @@ func TestPreparationRetryBudgetSurvivesDeletionAndRestart(t *testing.T) {
 		}
 		if _, err = os.Stat(filepath.Join(b.dir, "preparation-retries", uid+".json")); err != nil {
 			t.Fatal("lost failure evidence", err)
+		}
+		data, err := os.ReadFile(filepath.Join(b.dir, "preparation-retries", uid+".events"))
+		if err != nil || string(data) != "failure "+uid {
+			t.Fatal("lost retry log", err)
 		}
 	}
 }

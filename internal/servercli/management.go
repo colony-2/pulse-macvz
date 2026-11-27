@@ -316,6 +316,9 @@ func capacityReady(c macvz.Config, r managedRuntime) (bool, error) {
 		}
 		detail := failedVM[image.Name]
 		if detail != "" || image.Phase == "failed" || image.Phase == "quarantine" {
+			if detail == "" {
+				detail = "builder did not report successful preparation; retry/rollback diagnostics: <pool home>/.pulse/<scope>/preparation-retries"
+			}
 			failures = append(failures, fmt.Errorf("image preparation failed: %s (%s): %s", image.Name, image.Phase, detail))
 			blocked[image.Base] = true
 		} else {

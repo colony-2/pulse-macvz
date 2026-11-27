@@ -237,6 +237,9 @@ func (b *Client) RollbackImageUpgrade(ctx context.Context) (bool, error) {
 			if !stopped {
 				return false, nil
 			}
+			if err = b.archivePreparationLogs(i.Name, r.UID); err != nil {
+				return false, err
+			}
 			if err = b.hypervisor().Delete(ctx, i.Name); err != nil {
 				return false, err
 			}

@@ -107,6 +107,11 @@ fail_attempt() {
   current_attempt || return 0
   printf '%s\n' "$attempt" > "$state/failed.tmp"
   mv -f "$state/failed.tmp" "$state/failed"
+  echo 'PULSE_BASE_FAILED: image preparation service failed'
+  # Let the waiting SSH command copy the build-log tail before shutdown tears
+  # down its connection. Retry/rollback archive that output on the host.
+  sync
+  sleep 5
   /sbin/shutdown -h now
 }
 (sleep "$seconds"; fail_attempt) &

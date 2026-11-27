@@ -95,6 +95,11 @@ func TestUpgradeCheckpointInterruptedStagingAndRollback(t *testing.T) {
 	h = &checkpointHypervisor{Hypervisor: b.native, b: b, m: m}
 	b.native = h
 	preparedFixture(t, b, m, "base", "replacement", "failed")
+	for _, suffix := range []string{"events", "run.log", "exit"} {
+		if err := os.WriteFile(b.artifact("base", suffix), []byte("failed replacement "+suffix), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := b.CommitImageUpgrade(t.Context()); err == nil {
 		t.Fatal("committed failed image")
 	}
@@ -111,6 +116,12 @@ func TestUpgradeCheckpointInterruptedStagingAndRollback(t *testing.T) {
 	}
 	if b.records["base"].UID != "original" {
 		t.Fatal("did not restore identity")
+	}
+	for _, suffix := range []string{"events", "run.log", "exit"} {
+		data, err := os.ReadFile(filepath.Join(b.dir, "preparation-retries", "replacement."+suffix))
+		if err != nil || string(data) != "failed replacement "+suffix {
+			t.Fatal("rollback discarded replacement diagnostics", suffix, err)
+		}
 	}
 	disk, err := os.ReadFile(filepath.Join(b.path("base"), "disk.img"))
 	if err != nil || string(disk) != "working image" {

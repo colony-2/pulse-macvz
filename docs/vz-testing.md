@@ -704,3 +704,15 @@ recursive signatures. The script does not repair cache configuration or grant
 trusted-user privileges. Evidence is saved in `macos-nix-cache.json`; a cache
 configuration omission or missing publication fails qualification. Update the
 pinned fixture deliberately if its retained publication is retired.
+
+## Failed upgrade diagnostics
+
+An upgrade that restores the previous bases reports their capacity as ready;
+it does not mean the replacement images succeeded. Before deleting a stopped
+builder, preparation retries and upgrade rollback retain the final 1 MiB of
+its startup output and VM runner output under
+`<VZ home>/.pulse/<owner scope>/preparation-retries/<builder UID>.events`
+and `<builder UID>.run.log`, along with `<builder UID>.exit` when available.
+Files are private, remain after rollback, and mark truncated output explicitly.
+The macOS preparation service allows five seconds for its waiting SSH command
+to collect the failure log before shutting down.

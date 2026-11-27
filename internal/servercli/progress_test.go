@@ -43,6 +43,17 @@ func TestSetupReportsObservedFailureOnlyForRequiredImages(t *testing.T) {
 	}
 }
 
+func TestStoppedBuilderFailureHasDiagnosticLocation(t *testing.T) {
+	c, err := (capacityOptions{macOS: 1, macBase: "macos-26-arm64"}).config("test", "", "", 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &progressRuntime{images: []macvz.ImageStatus{{Name: "base", Base: "macos-26-arm64", Phase: "failed"}}}
+	if _, err := capacityReady(c, f); err == nil || !strings.Contains(err.Error(), "preparation-retries") || !strings.Contains(err.Error(), "builder did not report") {
+		t.Fatal("stopped builder has no diagnostic explanation", err)
+	}
+}
+
 func TestSetupReportsFailedRequiredTemplateButNotBusyOrObsoleteTemplates(t *testing.T) {
 	c, err := (capacityOptions{macOS: 1, macBase: "macos-26-arm64"}).config("test", "", "", 0, 0)
 	if err != nil {
