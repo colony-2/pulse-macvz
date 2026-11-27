@@ -282,7 +282,7 @@ func (p *Provider) configurePrimary(ctx context.Context, pair *PairRecord) error
 	}
 	content := "set -eu\nset +x\nsudo -n install -d -m 700 /var/lib/pulse-docker\n"
 	if linux {
-		for _, name := range []string{"setup-linux-nix.sh", "setup-linux-kvm.sh", "linux-kvm-network.py"} {
+		for _, name := range []string{"setup-nix-cache.sh", "setup-linux-nix.sh", "setup-linux-kvm.sh", "linux-kvm-network.py"} {
 			setup, err := p.asset(name)
 			if err != nil {
 				return err

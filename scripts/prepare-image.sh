@@ -34,7 +34,7 @@ if [[ $(uname -s) != Darwin || $(uname -m) != arm64 || $EUID != 0 ]]; then
   echo 'Run as root inside a fresh macOS ARM64 builder VM.' >&2
   exit 1
 fi
-for file in install-guest.sh select-c2j.sh flake.nix flake.lock profile; do
+for file in install-guest.sh setup-nix-cache.sh select-c2j.sh flake.nix flake.lock profile; do
   [[ -f "$bundle/$file" ]] || { echo "Missing bundle file: $file" >&2; exit 1; }
 done
 profile=$(cat "$bundle/profile")

@@ -160,7 +160,7 @@ func dockerFixture(t *testing.T, linux bool) (*Provider, *dockerFake) {
 		p.Config.Bases[0].OS = "linux"
 		p.Config.Bases[0].OSVersion = "24.04"
 	}
-	p.Assets = fstest.MapFS{"scripts/setup-linux-kvm.sh": &fstest.MapFile{Data: []byte("shared KVM setup")}, "scripts/linux-kvm-network.py": &fstest.MapFile{Data: []byte("KVM network/probe")}, "scripts/prepare-docker-engine.sh": &fstest.MapFile{Data: []byte("base engine installer")}, "scripts/docker-engine.sh": &fstest.MapFile{Data: []byte("engine installer")}, "scripts/setup-linux-nix.sh": &fstest.MapFile{Data: []byte("shared Nix setup")}, "scripts/docker-primary.sh": &fstest.MapFile{Data: []byte("primary setup")}}
+	p.Assets = fstest.MapFS{"scripts/setup-nix-cache.sh": &fstest.MapFile{Data: []byte("shared cache policy")}, "scripts/setup-linux-kvm.sh": &fstest.MapFile{Data: []byte("shared KVM setup")}, "scripts/linux-kvm-network.py": &fstest.MapFile{Data: []byte("KVM network/probe")}, "scripts/prepare-docker-engine.sh": &fstest.MapFile{Data: []byte("base engine installer")}, "scripts/docker-engine.sh": &fstest.MapFile{Data: []byte("engine installer")}, "scripts/setup-linux-nix.sh": &fstest.MapFile{Data: []byte("shared Nix setup")}, "scripts/docker-primary.sh": &fstest.MapFile{Data: []byte("primary setup")}}
 	return p, d
 }
 

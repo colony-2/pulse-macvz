@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import sys
 
-CHECKS = ('concurrent_jobs', 'controller_sigkill_replay', 'guest_relay_sigkill',
+CHECKS = ('macos_nix_cache', 'concurrent_jobs', 'controller_sigkill_replay', 'guest_relay_sigkill',
           'worker_endpoint_sigkill', 'docker_daemon_sigkill', 'cpu_memory_pressure',
           'private_disk_enospc', 'prune_isolation', 'successful_pair_cleanup',
           'primary_vm_loss', 'engine_vm_loss', 'fresh_generation_after_faults')

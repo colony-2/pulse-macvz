@@ -36,6 +36,11 @@ elif tool == 'usermod':
     state.write_text(json.dumps(groups))
 elif tool == 'id':
     sys.exit(0 if os.environ.get('WORKER_EXISTS', '1') == '1' else 1)
+elif tool == 'uname':
+    print(os.environ.get('TEST_OS', 'Linux'))
+elif tool == 'launchctl':
+    assert args == ['kickstart', '-k', 'system/org.nixos.nix-daemon'], args
+    sys.exit(1 if os.environ.get('FAIL_RESTART') == '1' else 0)
 elif tool == 'systemctl':
     assert args == ['restart', 'nix-daemon'], args
     sys.exit(1 if os.environ.get('FAIL_RESTART') == '1' else 0)
@@ -47,16 +52,22 @@ elif tool == 'sudo':
         sys.exit(1)
 ''')
         mock.chmod(0o755)
-        for name in ['getent', 'usermod', 'sudo', 'id', 'systemctl']:
+        for name in ['getent', 'usermod', 'sudo', 'id', 'systemctl', 'launchctl', 'uname']:
             (binary / name).symlink_to(mock)
         self.env = dict(os.environ, PATH=str(binary) + os.pathsep + os.environ['PATH'],
                         GROUPS_FILE=str(self.state), RESTRICTED_SOCKET='1')
 
     def setup_code(self):
         code = (ROOT / 'scripts/setup-linux-nix.sh').read_text()
+        code = code.replace('/bin/bash "$(dirname "$0")/setup-nix-cache.sh"', '(\n' + self.cache_code() + '\n)')
         return (code.replace('[[ $EUID == 0 && $(uname -s) == Linux ]]', ':')
                 .replace('/etc/nix', str(self.root / 'etc-nix'))
                 .replace('/usr/bin/python3', sys.executable))
+
+    def cache_code(self):
+        return ((ROOT / 'scripts/setup-nix-cache.sh').read_text()
+                .replace('[[ $EUID == 0 ]]', ':')
+                .replace('/etc/nix', str(self.root / 'etc-nix')))
 
     def run_code(self, code):
         return subprocess.run(['bash', '-eu', '-c', code], env=self.env,
@@ -107,6 +118,40 @@ elif tool == 'sudo':
         self.assertNotIn('trusted-users', managed)
         self.assertNotIn('require-sigs', managed)
         self.assertNotIn('filter-syscalls', managed)
+
+    def test_macos_cache_and_restart_are_repeatable(self):
+        self.env['TEST_OS'] = 'Darwin'
+        directory = self.root / 'etc-nix'
+        directory.mkdir()
+        config = directory / 'nix.conf'
+        original = b'# administrator config\nmax-jobs = 3\n'
+        config.write_bytes(original)
+        for _ in range(2):
+            result = self.run_code(self.cache_code())
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(config.read_bytes(), original + b'include pulse-macvz.conf\n')
+        self.assertEqual((directory / 'pulse-macvz.conf').stat().st_mode & 0o777, 0o644)
+        self.assertEqual(json.loads(self.state.read_text()), ['pulseworker', 'docker'])
+
+    def test_macos_restart_failure_retries_without_duplicate_settings(self):
+        self.env.update(TEST_OS='Darwin', FAIL_RESTART='1')
+        self.assertNotEqual(self.run_code(self.cache_code()).returncode, 0)
+        config = self.root / 'etc-nix/nix.conf'
+        before = config.read_bytes()
+        self.env['FAIL_RESTART'] = '0'
+        result = self.run_code(self.cache_code())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(config.read_bytes(), before)
+
+    def test_existing_commented_include_is_not_duplicated(self):
+        directory = self.root / 'etc-nix'
+        directory.mkdir()
+        config = directory / 'nix.conf'
+        original = b'  include  pulse-macvz.conf  # previously installed\n'
+        config.write_bytes(original)
+        result = self.run_code(self.cache_code())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(config.read_bytes(), original)
 
     def test_both_preparation_paths_use_shared_setup(self):
         for name in ['prepare-base-linux.sh', 'docker-primary.sh']:

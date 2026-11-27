@@ -308,6 +308,35 @@ while time.monotonic()<deadline:
 PULSE_OBSERVER
 `
 
+// Check a real published extension as the ordinary account before accepting
+// test jobs. Downloads can exceed the management SSH deadline, so the guest
+// owns this finite probe while the existing qualification loop polls its result.
+func (q *qualification) verifyNixCache(p DockerStatus) {
+	q.t.Helper()
+	script, err := os.ReadFile("tests/integration/nix-macos-cache.sh")
+	if err != nil {
+		q.t.Fatal(err)
+	}
+	path := "/var/tmp/pulse-nix-cache-" + p.ID
+	q.run(p, false, qualificationUpload(path+".sh", script)+
+		"nohup sudo -n -H -u pulseworker /bin/sh -c '/bin/bash "+path+".sh >"+path+".log 2>&1; echo $? >"+path+".exit' </dev/null >/dev/null 2>&1 &\n")
+	var status string
+	waitLive(q.t, q.ctx, "ordinary macOS worker Nix cache download", 5*time.Minute, func(ctx context.Context) bool {
+		out, err := q.execContext(ctx, p, false, "cat "+path+".exit")
+		if err != nil {
+			return false
+		}
+		status = strings.TrimSpace(string(out))
+		return true
+	})
+	output := q.run(p, false, "cat "+path+".log")
+	q.report.write(q.t, "macos-nix-cache.json", map[string]string{"primary_uid": p.PrimaryUID, "exit": status, "output": output})
+	if status != "0" || !strings.Contains(output, "NIX_MACOS_CACHE_PASS") {
+		q.t.Fatal("ordinary macOS worker cache qualification failed:", status, output)
+	}
+	q.checkpoint("macos_nix_cache")
+}
+
 func (q *qualification) startJobs(pairs []DockerStatus) []api.Launch {
 	q.t.Helper()
 	observeCtx, stopObservers := context.WithCancel(q.ctx)
@@ -667,6 +696,7 @@ func TestLiveDockerQualification(t *testing.T) {
 	defer q.cleanup()
 	q.prepareFixtureBase()
 	pairs := q.ready()
+	q.verifyNixCache(pairs[0])
 	launches := q.startJobs(pairs)
 	q.overlap(pairs)
 	q.controllerCrash(launches)

@@ -20,7 +20,7 @@ import (
 func verifyLiveKVM(t *testing.T, ctx context.Context, b *local.Client, vm backend.VM) {
 	t.Helper()
 	setup := "set -eu\nsudo -n install -d -m 700 /var/lib/pulse-docker\n"
-	for _, name := range []string{"setup-linux-nix.sh", "setup-linux-kvm.sh", "linux-kvm-network.py", "docker-primary.sh", "docker-engine.sh"} {
+	for _, name := range []string{"setup-nix-cache.sh", "setup-linux-nix.sh", "setup-linux-kvm.sh", "linux-kvm-network.py", "docker-primary.sh", "docker-engine.sh"} {
 		data, err := os.ReadFile("../../scripts/" + name)
 		if err != nil {
 			t.Fatal(err)

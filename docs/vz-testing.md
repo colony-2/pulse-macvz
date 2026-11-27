@@ -686,3 +686,21 @@ checks are recorded above. The complete macOS Docker allocation fault/pressure
 suite subsequently passed in `test-results/vz-verified.weziv5_q.tar.gz`; its
 results and measured timings are recorded above. Shared orchestration tests and
 the Go endpoint's launchd lifecycle also passed.
+
+## macOS Nix cache qualification
+
+Image preparation runs `setup-nix-cache.sh` on both macOS and Linux. It adds
+Colony's substituter and signing key through an idempotent managed include,
+preserves unrelated Nix settings, and restarts the platform's Nix daemon. macOS
+installation also checks daemon access as `pulseworker`. Existing macOS images
+need `pulse-macvz upgrade` after installing the updated provider; this does not
+mutate already accepted workers.
+
+The Docker qualification now requires `macos_nix_cache` before handing off its
+first jobs. It runs `tests/integration/nix-macos-cache.sh` as UID 55050 in a
+disposable prepared macOS allocation, resolves a pinned published c2ops Codex
+output, realizes its complete closure with local builds disabled, and verifies
+recursive signatures. The script does not repair cache configuration or grant
+trusted-user privileges. Evidence is saved in `macos-nix-cache.json`; a cache
+configuration omission or missing publication fails qualification. Update the
+pinned fixture deliberately if its retained publication is retired.

@@ -21,6 +21,8 @@ nix --version
 [[ $(nix --version) == "nix (Nix) 2.35.4" ]]
 export NIX_SSL_CERT_FILE=/etc/ssl/cert.pem
 export SSL_CERT_FILE=/etc/ssl/cert.pem
+# Configure the daemon before building or handing this image to a worker.
+/bin/bash "$bundle/setup-nix-cache.sh"
 target=$(cat "$bundle/profile")
 [[ $target == default || $target == integration || $target == docker || $target == docker-integration ]]
 /bin/bash "$bundle/resolve-c2j-vendor.sh" "$bundle"
@@ -44,3 +46,6 @@ fi
 mkdir -p /Users/pulseworker/.cache
 chown -R 55050:20 /Users/pulseworker
 chmod 700 /Users/pulseworker
+
+# A root build is not proof that the job account can use the installed daemon.
+sudo -n -H -u pulseworker /nix/var/nix/profiles/default/bin/nix --extra-experimental-features nix-command store ping --store daemon
