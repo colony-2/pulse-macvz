@@ -92,3 +92,66 @@ func TestDiagnosticHostVerificationCause(t *testing.T) {
 	}
 	<-done
 }
+
+func TestFastSSHCommandFailureReturnsDrainedOutput(t *testing.T) {
+	_, private, _ := ed25519.GenerateKey(rand.Reader)
+	signer, _ := ssh.NewSignerFromKey(private)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	config := &ssh.ServerConfig{NoClientAuth: true}
+	config.AddHostKey(signer)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		cc, channels, requests, err := ssh.NewServerConn(conn, config)
+		if err != nil {
+			return
+		}
+		defer cc.Close()
+		go ssh.DiscardRequests(requests)
+		next, ok := <-channels
+		if !ok {
+			return
+		}
+		ch, reqs, err := next.Accept()
+		if err != nil {
+			return
+		}
+		defer ch.Close()
+		for req := range reqs {
+			if req.Type != "exec" {
+				req.Reply(false, nil)
+				continue
+			}
+			req.Reply(true, nil)
+			// This is the combined output of a bootstrap script using exec 2>&1.
+			ch.Write([]byte("FIRST STDOUT\nLAST STDERR\n"))
+			ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{7}))
+			return
+		}
+	}()
+	out, err := Exec(t.Context(), func(ctx context.Context) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "tcp", listener.Addr().String())
+	}, "user", "password", ssh.MarshalAuthorizedKey(signer.PublicKey()), nil)
+	<-done
+	var exit *ssh.ExitError
+	if !errors.As(err, &exit) || exit.ExitStatus() != 7 || string(out) != "FIRST STDOUT\nLAST STDERR\n" || strings.Contains(err.Error(), "LAST STDERR") {
+		t.Fatal(string(out), err)
+	}
+}
+func TestOutputLimitRetainsPrefix(t *testing.T) {
+	var b output
+	input := []byte(strings.Repeat("x", (1<<20)+10))
+	n, err := b.Write(input)
+	if n != 1<<20 || !errors.Is(err, ErrOutputLimit) || b.Len() != 1<<20 {
+		t.Fatal(n, err, b.Len())
+	}
+}

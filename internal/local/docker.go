@@ -31,7 +31,7 @@ func (b *Client) Exec(ctx context.Context, name, uid string, script []byte) ([]b
 		return (&net.Dialer{Timeout: b.cfg.SSHTimeout}).DialContext(ctx, "tcp", net.JoinHostPort(ip, "22"))
 	}, v.Username, v.Password, key, script)
 	if e != nil {
-		return nil, failure("Exec management SSH", e)
+		return out, failure("Exec management SSH", e)
 	}
 	return out, nil
 }

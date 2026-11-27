@@ -18,7 +18,7 @@ func readLogs(dir string, in io.Reader, out io.Writer) error {
 	if d.Decode(&q) != nil || !launchPattern.MatchString(q.LaunchID) {
 		return invalid
 	}
-	intent, e := os.ReadFile(filepath.Join(dir, "intent"))
+	intent, e := logIdentity(dir)
 	if os.IsNotExist(e) {
 		f, err := os.Open(filepath.Join(dir, "launch.json"))
 		if os.IsNotExist(err) {
@@ -47,7 +47,7 @@ func ackLogs(dir string, in io.Reader) error {
 	if json.NewDecoder(io.LimitReader(in, 4096)).Decode(&q) != nil {
 		return invalid
 	}
-	intent, err := os.ReadFile(filepath.Join(dir, "intent"))
+	intent, err := logIdentity(dir)
 	if err != nil || string(intent) != q.LaunchID {
 		return invalid
 	}
@@ -58,7 +58,7 @@ func ackLogs(dir string, in io.Reader) error {
 	return writeAtomic(dir, "logs-ack", []byte(q.LaunchID))
 }
 func waitLogAck(dir string, limit time.Duration) {
-	intent, err := os.ReadFile(filepath.Join(dir, "intent"))
+	intent, err := logIdentity(dir)
 	if err != nil {
 		return
 	}

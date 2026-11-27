@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -50,6 +51,9 @@ func (p *Provider) EnableHistory() {
 				}
 				data, e := os.ReadFile(filepath.Join(dir, "pulse.json"))
 				if e == nil && json.Unmarshal(data, &identity) == nil && identity.Scope == p.Config.Scope() && identity.Native.UID == r.UID {
+					if err := launchhistory.SnapshotStartup(launchhistory.Root(p.Config), r.LaunchID, filepath.Join(dir, "pulse.events")); err != nil {
+						failed = true
+					}
 					h.C2J, _ = local.ReadImageVersion(dir)
 					h.Runtime = &launchhistory.RuntimeObservation{Delivery: identity.Native.Delivery}
 					if raw, err := os.ReadFile(filepath.Join(dir, "pulse.exit")); err == nil {
@@ -85,4 +89,18 @@ func (p *Provider) EnableHistory() {
 		warned = failed
 	}
 	p.Store.onSave()
+}
+
+// Native delivery can finish between an observation and Delete. Take the final
+// snapshot inside the deletion fence, after its stdout/stderr writer exits.
+func (p *Provider) deleteObserved(ctx context.Context, name string) error {
+	if b, ok := p.Backend.(interface {
+		DeleteObserved(context.Context, string, func()) error
+	}); ok {
+		return b.DeleteObserved(ctx, name, p.Store.onSave)
+	}
+	if p.Store.onSave != nil {
+		p.Store.onSave()
+	}
+	return p.Backend.Delete(ctx, name)
 }

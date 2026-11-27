@@ -175,3 +175,37 @@ func TestHybridZeroOutputSuccessfulWorker(t *testing.T) {
 		t.Fatal(text, m)
 	}
 }
+
+func TestHybridStartupSurvivesRestartCleanupAndPrecedesWorker(t *testing.T) {
+	b := &archiveBackend{page: workerPage(0, "WORKER\n", false)}
+	a := testArchive(t, b)
+	if err := launchhistory.SaveStartup(a.root, "launch", "bootstrap", []byte("BOOT-OUT\nBOOT-ERR\n"), false); err != nil {
+		t.Fatal(err)
+	}
+	target := provider.LogTarget{LaunchID: "launch", Name: "vm", UID: "identity", Phase: "active"}
+	a.collect(t.Context(), target)
+	text, _ := allOutput(t, a)
+	if strings.Index(text, "BOOT-ERR") > strings.Index(text, "WORKER\n") {
+		t.Fatal(text)
+	}
+	if err := launchhistory.SaveStartup(a.root, "launch", "bootstrap", []byte("BOOT-OUT\nBOOT-ERR\nBOOT-EXIT 7\n"), false); err != nil {
+		t.Fatal(err)
+	}
+	if err := launchhistory.SaveStartup(a.root, "launch", "handoff", []byte("HANDOFF-ERR\n"), true); err != nil {
+		t.Fatal(err)
+	}
+	reopened := testArchive(t, b)
+	reopened.root = a.root
+	target.Phase = "done"
+	b.getErr = &backend.Error{Code: 404}
+	reopened.collect(t.Context(), target)
+	text, m := allOutput(t, reopened)
+	for _, want := range []string{"BOOT-OUT", "BOOT-ERR", "BOOT-EXIT 7", "HANDOFF-ERR", "WORKER\n"} {
+		if strings.Count(text, want) != 1 {
+			t.Fatal(want, text)
+		}
+	}
+	if !m.Closed || m.Hybrid.BootstrapOffset != uint64(len("BOOT-OUT\nBOOT-ERR\nBOOT-EXIT 7\n")) || m.Hybrid.HandoffOffset != 12 {
+		t.Fatal(m.Hybrid, m)
+	}
+}

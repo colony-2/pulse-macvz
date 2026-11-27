@@ -86,3 +86,34 @@ func TestHistoryFailureDoesNotStopAdmission(t *testing.T) {
 		t.Fatal(out, e)
 	}
 }
+
+func TestStartupSnapshotRequiresMatchingVMIdentityAndSurvivesRemoval(t *testing.T) {
+	p, _ := fixture(t)
+	p.Config.Logging.Directory = t.TempDir()
+	p.Config.Endpoint = t.TempDir()
+	dir := filepath.Join(p.Config.Endpoint, "vms", "vm")
+	os.MkdirAll(dir, 0700)
+	os.WriteFile(filepath.Join(dir, "pulse.events"), []byte("bootstrap failure detail\n"), 0600)
+	writeIdentity := func(uid string) {
+		data, _ := json.Marshal(map[string]any{"scope": p.Config.Scope(), "native": map[string]any{"uid": uid}})
+		if err := os.WriteFile(filepath.Join(dir, "pulse.json"), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p.Store.data.Records["launch"] = &Record{LaunchID: "launch", Name: "vm", UID: "ours", Phase: "active"}
+	writeIdentity("other")
+	p.EnableHistory()
+	name := launchhistory.StartupPath(launchhistory.Root(p.Config), "launch", "bootstrap")
+	if _, err := os.Stat(name); !os.IsNotExist(err) {
+		t.Fatal("foreign startup captured", err)
+	}
+	writeIdentity("ours")
+	p.Store.onSave()
+	os.RemoveAll(dir)
+	p.Store.data.Records["launch"].Phase = "done"
+	p.Store.onSave()
+	data, err := os.ReadFile(name)
+	if err != nil || string(data) != "bootstrap failure detail\n" {
+		t.Fatal(string(data), err)
+	}
+}

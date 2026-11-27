@@ -154,7 +154,8 @@ legacy archive identities in history before deleting their log files. The `statu
 command remains a current slot snapshot rather than a historical last-use report.
 
 `logs` prints a single combined log: `[pulse TIMESTAMP]` startup/lifecycle messages,
-worker stdout/stderr, and exit/cleanup details, including compressed rotated
+bootstrap/handoff stdout/stderr, guest service diagnostics, worker stdout/stderr,
+and exit/cleanup details, including compressed rotated
 segments. `--follow` (`-F`) waits for new bytes and exits when capture closes; Ctrl-C
 stops waiting. The existing `--launch-id` (`-i`) form remains supported. `--offset`
 is a raw-byte offset in the combined stream, not a line number. Missing or corrupt
@@ -578,3 +579,10 @@ smoke test runs the signed CLI with a private home and zero capacity, verifies
 registration/discovery/list and SIGTERM, and checks that no VMs were created.
 It passed on this Apple Silicon host. This is not a replacement for the existing
 VM lifecycle, JobDB, or Docker qualification suites.
+
+Bootstrap output uses independent persisted cursors, so provider restarts do not
+repeat captured startup bytes or mistake them for worker offsets. The host retains
+up to 1 MiB per startup source per launch and reports truncation. Guest service
+startup diagnostics require upgrading prepared images to the updated helper;
+host-side bootstrap capture starts after restarting the updated provider. Neither
+capture path replays a launch after an uncertain handoff.

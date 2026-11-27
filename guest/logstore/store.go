@@ -44,13 +44,15 @@ type Manifest struct {
 }
 
 type Hybrid struct {
-	GuestOffset uint64 `json:"guest_offset"`
-	Sequence    uint64 `json:"sequence"`
-	GuestClosed bool   `json:"guest_closed,omitempty"`
-	Failure     string `json:"failure,omitempty"`
-	Phase       string `json:"phase,omitempty"`
-	Observation string `json:"observation,omitempty"`
-	LastError   string `json:"last_error,omitempty"`
+	BootstrapOffset uint64 `json:"bootstrap_offset,omitempty"`
+	HandoffOffset   uint64 `json:"handoff_offset,omitempty"`
+	GuestOffset     uint64 `json:"guest_offset"`
+	Sequence        uint64 `json:"sequence"`
+	GuestClosed     bool   `json:"guest_closed,omitempty"`
+	Failure         string `json:"failure,omitempty"`
+	Phase           string `json:"phase,omitempty"`
+	Observation     string `json:"observation,omitempty"`
+	LastError       string `json:"last_error,omitempty"`
 }
 type Frame struct {
 	Sequence  uint64    `json:"sequence,omitempty"`

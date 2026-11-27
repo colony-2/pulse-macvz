@@ -160,6 +160,9 @@ func ingest(dir string, r io.Reader) error {
 	if err = writeAtomic(dir, "launch.json", b); err != nil {
 		return err
 	}
+	if err = writeAtomic(dir, "launch-id", []byte(e.LaunchID)); err != nil {
+		return err
+	}
 	return writeAtomic(dir, "fingerprint", fingerprint)
 }
 func environment(p Process) []string {
@@ -205,7 +208,20 @@ func resolve(command, dir string, env []string) (string, error) {
 	}
 	return "", errors.New("worker executable unavailable")
 }
-func execute(e Envelope, dir string, uid, gid uint32) (int, error) {
+func execute(e Envelope, dir string, uid, gid uint32) (code int, result error) {
+	size, backups, compress := captureOptions(e.Process.Env)
+	log := logstore.New(filepath.Join(dir, "logs"), e.LaunchID, size, backups, compress)
+	serviceDiagnostics := serviceOutput(dir, log)
+	stage := "record execution intent"
+	defer func() {
+		if result != nil {
+			// Fixed stage names only: errors may contain argv, paths, or lease data.
+			fmt.Fprintf(log, "\n[pulse guest] startup failed: %s; worker exit status=-1\n", stage)
+			log.SetExitCode(-1)
+			_ = writeAtomic(dir, "complete", []byte("-1"))
+		}
+		log.Close()
+	}()
 	// Even failed executable lookup consumes this one-shot launch.
 	if err := writeAtomic(dir, "intent", []byte(e.LaunchID)); err != nil {
 		return -1, err
@@ -217,6 +233,7 @@ func execute(e Envelope, dir string, uid, gid uint32) (int, error) {
 	if cwd == "" {
 		cwd = workerHome
 	}
+	stage = "resolve worker executable"
 	path, err := resolve(argv[0], cwd, env)
 	if err != nil {
 		return -1, err
@@ -229,9 +246,6 @@ func execute(e Envelope, dir string, uid, gid uint32) (int, error) {
 	if p.StdinBytes != nil {
 		cmd.Stdin = bytes.NewReader(p.StdinBytes)
 	}
-	size, backups, compress := captureOptions(p.Env)
-	log := logstore.New(filepath.Join(dir, "logs"), e.LaunchID, size, backups, compress)
-	defer log.Close()
 	cmd.Stdout = log
 	cmd.Stderr = log
 	cmd.WaitDelay = 2 * time.Second
@@ -250,10 +264,15 @@ func execute(e Envelope, dir string, uid, gid uint32) (int, error) {
 			}
 		}
 	}
+	stage = "start worker process"
+	if serviceDiagnostics {
+		_, _ = fmt.Fprintf(log, "[pulse guest] %s\n", stage)
+	}
 	if err = cmd.Start(); err != nil {
 		log.SetExitCode(-1)
 		return -1, errors.New("worker start failed")
 	}
+	stage = "record worker PID"
 	if err = writeAtomic(dir, "pid", []byte(strconv.Itoa(cmd.Process.Pid))); err != nil {
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		_ = cmd.Wait()
@@ -262,7 +281,7 @@ func execute(e Envelope, dir string, uid, gid uint32) (int, error) {
 	}
 	err = cmd.Wait()
 	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-	code := 0
+	code = 0
 	if err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		code = 1
 		if x, ok := err.(*exec.ExitError); ok {
@@ -282,7 +301,7 @@ func shutdown() {
 	time.Sleep(3 * time.Second)
 	_ = exec.Command("/sbin/shutdown", "-h", "now").Run()
 }
-func serve() error {
+func serve() (result error) {
 	if err := os.MkdirAll(stateDir, 0700); err != nil {
 		return err
 	}
@@ -295,6 +314,13 @@ func serve() error {
 		return invalid
 	}
 	defer shutdown()
+	stage := "initialize guest service"
+	serviceStage(stateDir, stage)
+	defer func() {
+		if result != nil {
+			serviceFailure(stateDir, stage)
+		}
+	}()
 	if _, e := os.Stat(filepath.Join(stateDir, "intent")); e == nil {
 		for runningWorker() {
 			time.Sleep(time.Second)
@@ -303,18 +329,26 @@ func serve() error {
 	}
 	// Bootstrap creates this service only after preparing the environment.
 	// Bound the interval awaiting the finite envelope, never an executing worker.
+	stage = "await launch envelope"
+	serviceStage(stateDir, stage)
 	deadline := time.Now().Add(5 * time.Minute)
 	for time.Now().Before(deadline) {
 		if _, e := os.Stat(filepath.Join(stateDir, "fingerprint")); e == nil {
+			stage = "read launch envelope"
+			serviceStage(stateDir, stage)
 			f, e := os.Open(filepath.Join(stateDir, "launch.json"))
 			if e != nil {
 				return invalid
 			}
+			stage = "validate launch envelope"
+			serviceStage(stateDir, stage)
 			envelope, e := decode(f)
 			f.Close()
 			if e != nil {
 				return e
 			}
+			stage = "execute worker"
+			serviceStage(stateDir, stage)
 			_, e = execute(envelope, stateDir, workerUID, workerGID)
 			return e
 		}

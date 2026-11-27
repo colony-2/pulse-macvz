@@ -528,7 +528,13 @@ func (b *Client) Suspend(ctx context.Context, name, uid string) error {
 	e = b.hypervisor().Suspend(ctx, name)
 	return e
 }
-func (b *Client) Delete(ctx context.Context, name string) (err error) {
+func (b *Client) Delete(ctx context.Context, name string) error {
+	return b.DeleteObserved(ctx, name, nil)
+}
+
+// DeleteObserved runs a disk-only observation after delivery has released its
+// output, before deleting the directory. The observer must not call the client.
+func (b *Client) DeleteObserved(ctx context.Context, name string, observe func()) (err error) {
 	defer func() {
 		if err != nil {
 			err = fmt.Errorf("delete VM %s: %w", name, err)
@@ -552,6 +558,9 @@ func (b *Client) Delete(ctx context.Context, name string) (err error) {
 			cancel()
 		}
 		return fmt.Errorf("%w: VM %s uid=%s: waiting for native delivery worker", backend.ErrBusy, name, v.UID)
+	}
+	if observe != nil {
+		observe()
 	}
 	if e = b.hypervisor().Delete(ctx, name); e != nil {
 		return e
@@ -830,8 +839,15 @@ func (b *Client) sendAddressHooks(ctx, setup context.Context, address string, sp
 	writer := &deliveryWriter{destination: f, delivered: delivered, imageVersion: func(v *ImageVersion) error { return b.recordImageVersion(spec.Name, v) }}
 	session.Stdout = writer
 	session.Stderr = writer
-	if e := session.Run("/bin/bash -s"); e != nil {
-		return failure("delivery SSH", e)
+	runErr := session.Run("/bin/bash -s")
+	// Run waits for the stdout/stderr copying goroutines before returning.
+	// Persist even a fast failure before reconciliation can remove this VM.
+	syncErr := f.Sync()
+	if runErr != nil {
+		return failure("delivery SSH", runErr)
+	}
+	if syncErr != nil {
+		return failure("delivery output sync", syncErr)
 	}
 	return nil
 }

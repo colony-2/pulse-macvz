@@ -177,8 +177,22 @@ diagnostics, capture failures, worker exit status, and cleanup. Worker bytes are
 preserved; provider messages have their own records in the same stream. Worker
 exit status and VM runner exit status are separate; unavailable status is reported
 as unknown. The existing CLI, live subscriptions, and retrieval API all read this
-same log. Restart the provider to enable this for new launches; logging-capable
-0.2.0 guests already expose the completion code and need no image upgrade.
+same log. Bootstrap SSH stdout/stderr, handoff failures, and the failing startup
+stage are retained before VM cleanup. These host snapshots have a 1 MiB limit
+per source per launch; truncation is explicitly marked in the log.
+
+Normal worker exit (including nonzero exit) drains its output, closes the guest
+journal, waits up to 10 seconds for host acknowledgment, then pauses three seconds
+before shutdown. Failed template validation also gives SSH three seconds to drain
+before shutdown. Successful handoff does not incur that failure delay. A forced
+VM/process kill can still lose buffered or uncollected bytes; a delay cannot
+recover output that never reached a journal.
+
+Restart the updated provider for host bootstrap capture. Run `pulse-macvz upgrade`
+to install the updated guest helper for service startup diagnostics and failures
+before c2j starts (including executable lookup failures). Existing logging-capable
+0.2.0 images still expose normal worker output and completion status without an
+upgrade, but do not gain the new guest-side startup diagnostics until rebuilt.
 
 Host archives default to `~/.pulse/vz/logs`, partitioned by owner scope and hashed
 LaunchID. Inspect copied output without opening a second controller:

@@ -317,12 +317,10 @@ func (p *Provider) plan(l compute.Launch) (backend.Spec, compute.Status) {
 	return backend.Spec{}, compute.Unsupported
 }
 func startup(envelope []byte) string {
-	return fmt.Sprintf(`#!/bin/bash
-set -eu
-set +x
-umask 077
+	return "#!/bin/bash\n" + bootstrapTrace + fmt.Sprintf(`umask 077
 work=$(mktemp -d /tmp/pulse-bootstrap.XXXXXX)
-trap 'rm -rf "$work"' EXIT
+pulse_stage=helper_version
+echo PULSE_BOOTSTRAP_STAGE_helper_version
 state=$(sudo -n /opt/pulse-tart/bin/pulse-tart-guest version)
 case "$state" in
  'pulse-tart-guest 0.1.0') state=/var/db/pulse-tart; sudo -n test ! -e /var/db/pulse-macvz ;;
@@ -330,12 +328,17 @@ case "$state" in
  *) exit 1 ;;
 esac
 # Tools already live in the suspended image. Never reinstall them on a job.
+pulse_stage=guest_service
+echo PULSE_BOOTSTRAP_STAGE_guest_service
 sudo -n /bin/bash /opt/pulse-tart-image/bootstrap-guest.sh
+pulse_stage=envelope_ingest
+echo PULSE_BOOTSTRAP_STAGE_envelope_ingest
 /usr/bin/base64 -D > "$work/envelope.json" <<'PULSE_ENVELOPE'
 %s
 PULSE_ENVELOPE
 sudo -n /opt/pulse-tart/bin/pulse-tart-guest ingest < "$work/envelope.json"
 echo PULSE_HANDOFF_OK
+pulse_stage=worker_completion
 while ! sudo -n test -f "$state/complete"; do sleep 1; done
 if [ "$(sudo -n cat "$state/complete")" = 0 ]; then echo PULSE_WORKER_OK; else echo PULSE_WORKER_FAILED; fi
 `, base64.StdEncoding.EncodeToString(envelope))
@@ -434,10 +437,7 @@ func (p *Provider) reconcileRecords(ctx context.Context, vms []backend.VM) error
 			if !current.Stopped() {
 				continue
 			}
-			if p.Store.onSave != nil {
-				p.Store.onSave()
-			} // Preserve runner diagnostics before deleting its directory.
-			if e = p.Backend.Delete(ctx, r.Name); e != nil && !backend.IsStatus(e, 404) {
+			if e = p.deleteObserved(ctx, r.Name); e != nil && !backend.IsStatus(e, 404) {
 				if errors.Is(e, backend.ErrBusy) {
 					continue
 				}

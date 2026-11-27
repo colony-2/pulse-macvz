@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/crc32"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -121,6 +122,39 @@ func (a *Archive) collectHybrid(ctx context.Context, t provider.LogTarget, m log
 		if r.RunnerLog != "" {
 			for _, line := range strings.Split(strings.TrimSpace(r.RunnerLog), "\n") {
 				b.system(fmt.Sprintf("VM runner: %q", line))
+			}
+		}
+	}
+	// These private snapshots survive VM deletion. Their cursors commit with
+	// the combined stream, independently of the guest worker journal.
+	for _, source := range []struct {
+		name   string
+		offset *uint64
+	}{
+		{"bootstrap", &h.BootstrapOffset}, {"handoff", &h.HandoffOffset},
+	} {
+		f, err := os.Open(launchhistory.StartupPath(a.root, t.LaunchID, source.name))
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		_, err = f.Seek(int64(*source.offset), io.SeekStart)
+		var data []byte
+		if err == nil {
+			data, err = io.ReadAll(io.LimitReader(f, launchhistory.StartupLimit+128))
+		}
+		f.Close()
+		if err != nil {
+			return err
+		}
+		if len(data) > 0 {
+			b.system("guest " + source.name + " output:")
+			b.data(data, time.Time{})
+			*source.offset += uint64(len(data))
+			if *source.offset > launchhistory.StartupLimit {
+				b.m.Lost = true
 			}
 		}
 	}

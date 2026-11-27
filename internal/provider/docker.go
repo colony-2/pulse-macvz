@@ -432,10 +432,7 @@ func (p *Provider) reclaimPair(ctx context.Context, pair *PairRecord) error {
 		if !v.Stopped() {
 			return b.Stop(ctx, v.Name, v.UID)
 		}
-		if p.Store.onSave != nil {
-			p.Store.onSave()
-		} // Preserve runner diagnostics before deleting its directory.
-		if e = p.Backend.Delete(ctx, v.Name); e != nil && !backend.IsStatus(e, 404) {
+		if e = p.deleteObserved(ctx, v.Name); e != nil && !backend.IsStatus(e, 404) {
 			if errors.Is(e, backend.ErrBusy) {
 				return nil // Keep the slot and companion port reserved until deletion.
 			}
@@ -723,7 +720,7 @@ func (p *Provider) reconcilePairs(ctx context.Context) error {
 		case "handoff-intent":
 			// Observe the exact durable receipt. Never resubmit the envelope after ambiguity.
 			script := "set -eu\n" + guestStateScript + "test \"$(sudo -n cat $state/fingerprint)\" = " + shell(pair.DeliveryHash) + "\nsudo -n /bin/bash /opt/pulse-tart-image/bootstrap-guest.sh\necho PULSE_HANDOFF_OK\n"
-			out, e := b.Exec(ctx, pair.Primary.Name, pair.PrimaryUID, []byte(script))
+			out, e := p.handoffExec(ctx, pair, bootstrapStage("handoff_recovery")+script)
 			if e != nil {
 				observationCause = backendError("observe Docker handoff receipt Exec", e)
 			} else if !strings.Contains(string(out), "PULSE_HANDOFF_OK") {
@@ -932,7 +929,7 @@ func (p *Provider) submitDocker(ctx context.Context, l api.Launch, hash string) 
 			decode = "-d"
 		}
 		script := "set -eu\n" + guestStateScript + fmt.Sprintf("set +x\numask 077\nprintf '%%s' %s | base64 %s | sudo -n /opt/pulse-tart/bin/pulse-tart-guest ingest\nsudo -n /bin/bash /opt/pulse-tart-image/bootstrap-guest.sh\necho PULSE_HANDOFF_OK\n", shell(base64.StdEncoding.EncodeToString(payload)), decode)
-		out, e := p.Backend.(dockerBackend).Exec(ctx, pair.Primary.Name, pair.PrimaryUID, []byte(script))
+		out, e := p.handoffExec(ctx, pair, bootstrapStage("envelope_ingest")+script)
 		if e == nil && strings.Contains(string(out), "PULSE_HANDOFF_OK") {
 			r.Outcome = api.Accepted
 			r.Phase = "active"

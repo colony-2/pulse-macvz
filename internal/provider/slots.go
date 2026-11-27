@@ -514,6 +514,8 @@ func (p *Provider) chooseSlot(ctx context.Context, l compute.Launch, spec backen
 		// Read identity from this clone's snapshot, not an old host-side cache.
 		// Published replacements deliberately have fresh MAC and boot identities.
 		guard := fmt.Sprintf(`
+pulse_stage=template_restore
+echo PULSE_BOOTSTRAP_STAGE_template_restore
 if ! sudo -n /opt/pulse-tart/bin/python3 - <<'PULSE_RESTORE'
 import json,re,subprocess
 saved=json.load(open('/var/db/pulse-tart-template/ready'))
@@ -526,7 +528,7 @@ assert read('/usr/bin/sw_vers','-productVersion') == '%s'
 PULSE_RESTORE
 then
  echo PULSE_TEMPLATE_RESTORE_FAILED
- sudo -n /sbin/shutdown -h now
+ pulse_shutdown=1
  exit 1
 fi
 `, spec.CPU, spec.Memory*(1<<20), p.base(t.image).OSVersion)

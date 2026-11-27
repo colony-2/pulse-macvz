@@ -14,12 +14,14 @@ import (
 )
 
 var Err = errors.New("guest operation unavailable")
+var ErrOutputLimit = errors.New("guest command output truncated at 1 MiB")
 
 type output struct{ bytes.Buffer }
 
 func (b *output) Write(p []byte) (int, error) {
 	if b.Len()+len(p) > 1<<20 {
-		return 0, Err
+		n, _ := b.Buffer.Write(p[:(1<<20)-b.Len()])
+		return n, ErrOutputLimit
 	}
 	return b.Buffer.Write(p)
 }
@@ -59,7 +61,7 @@ func Exec(ctx context.Context, dial func(context.Context) (net.Conn, error), use
 	session.Stdout = &out
 	session.Stderr = io.Discard
 	if e = session.Run("/bin/bash -s"); e != nil {
-		return nil, failure("SSH execution", errors.Join(e, ctx.Err()))
+		return out.Bytes(), failure("SSH execution", errors.Join(e, ctx.Err()))
 	}
 	return out.Bytes(), nil
 }
