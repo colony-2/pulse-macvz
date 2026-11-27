@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/crc32"
+	"strconv"
 	"strings"
 
 	"github.com/colony-2/pulse-macvz/guest/logstore"
@@ -56,7 +57,15 @@ func (p *Provider) Logs(ctx context.Context, t LogTarget, offset uint64) (logsto
 	if e != nil {
 		return logstore.Page{}, e
 	}
-	if v.UID != t.UID || v.Stopped() {
+	if v.UID != t.UID {
+		return logstore.Page{}, ErrLogsGone
+	}
+	// A pending start or intentionally suspended restore is not a terminal
+	// log source. Do not permanently abandon it before guest execution starts.
+	if v.Stopped() {
+		if t.Phase != "done" && t.Phase != "deleting" {
+			return logstore.Page{Pending: true, Next: offset}, nil
+		}
 		return logstore.Page{}, ErrLogsGone
 	}
 	q, _ := json.Marshal(logstore.Request{LaunchID: t.LaunchID, Offset: offset})
@@ -65,7 +74,15 @@ helper=/opt/pulse-tart/bin/pulse-tart-guest
 version=$(sudo -n "$helper" version)
 if [ "$version" != 'pulse-macvz-guest 0.2.0' ]; then echo PULSE_LOG_UNAVAILABLE; exit 0; fi
 sudo -n "$helper" logs <<'PULSE_LOG_REQUEST'
-` + string(q) + "\nPULSE_LOG_REQUEST\n"
+` + string(q) + "\nPULSE_LOG_REQUEST\n" + `
+# Existing 0.2.0 images already persist the worker's completion code. Read it
+# only while the same launch still owns the guest; no image rebuild is needed.
+intent=$(sudo -n cat /var/db/pulse-macvz/intent 2>/dev/null || true)
+if [ "$intent" = ` + shell(t.LaunchID) + ` ]; then
+  code=$(sudo -n cat /var/db/pulse-macvz/complete 2>/dev/null || true)
+  if [ -n "$code" ]; then printf '\nPULSE_WORKER_EXIT %s\n' "$code"; fi
+fi
+`
 	out, e := b.Exec(ctx, t.Name, t.UID, []byte(script))
 	if e != nil {
 		return logstore.Page{}, e
@@ -74,18 +91,28 @@ sudo -n "$helper" logs <<'PULSE_LOG_REQUEST'
 		return logstore.Page{}, ErrLogsUnavailable
 	}
 	var page logstore.Page
-	if len(out) > 128<<10 || json.Unmarshal(out, &page) != nil {
-		return page, logstore.ErrJournal
+	var exitCode *int
+	if i := strings.LastIndex(string(out), "\nPULSE_WORKER_EXIT "); i >= 0 {
+		if n, err := strconv.Atoi(strings.TrimSpace(string(out[i+len("\nPULSE_WORKER_EXIT "):]))); err == nil && n >= -1 && n <= 255 {
+			exitCode = &n
+		}
+		out = out[:i]
+	}
+	if len(out) > 128<<10 {
+		return page, fmt.Errorf("%w: guest response exceeds size limit", logstore.ErrJournal)
+	}
+	if json.Unmarshal(out, &page) != nil {
+		return page, fmt.Errorf("%w: guest response is not valid log JSON", logstore.ErrJournal)
 	}
 	if !page.Pending && (page.Manifest.Version != 1 || page.Manifest.LaunchID != t.LaunchID || page.Next < offset || page.Next > page.Manifest.End) {
-		return page, logstore.ErrJournal
+		return page, fmt.Errorf("%w: guest manifest identity or cursor mismatch", logstore.ErrJournal)
 	}
 	bytes := 0
 	next := offset
 	for _, f := range page.Frames {
 		bytes += len(f.Data)
 		if len(f.Data) == 0 || len(f.Data) > logstore.Chunk || f.Offset < next || f.CRC != crc32.ChecksumIEEE(f.Data) || f.Offset+uint64(len(f.Data)) < f.Offset {
-			return page, logstore.ErrJournal
+			return page, fmt.Errorf("%w: guest frame checksum, size, or offset invalid", logstore.ErrJournal)
 		}
 		if f.Offset != next {
 			page.Gap = true
@@ -93,10 +120,13 @@ sudo -n "$helper" logs <<'PULSE_LOG_REQUEST'
 		next = f.Offset + uint64(len(f.Data))
 	}
 	if bytes > logstore.Batch || len(page.Frames) > 16 || next > page.Next {
-		return page, logstore.ErrJournal
+		return page, fmt.Errorf("%w: guest batch exceeds limits or cursor", logstore.ErrJournal)
 	}
 	if !page.Pending && page.Next != next {
 		page.Gap = true
+	}
+	if page.Manifest.Closed && page.Manifest.ExitCode == nil {
+		page.Manifest.ExitCode = exitCode
 	}
 	return page, nil
 }

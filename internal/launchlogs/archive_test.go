@@ -7,6 +7,7 @@ import (
 	"hash/crc32"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,15 +19,31 @@ import (
 
 type archiveBackend struct {
 	provider.Backend
-	calls int
-	page  logstore.Page
+	calls   int
+	page    logstore.Page
+	err     error
+	getErr  error
+	offsets []uint64
+	acks    []uint64
 }
 
 func (b *archiveBackend) Get(context.Context, string) (backend.VM, error) {
-	return backend.VM{UID: "identity"}, nil
+	return backend.VM{UID: "identity"}, b.getErr
 }
-func (b *archiveBackend) Exec(_ context.Context, _, _ string, _ []byte) ([]byte, error) {
+func (b *archiveBackend) Exec(_ context.Context, _, _ string, script []byte) ([]byte, error) {
 	b.calls++
+	_, payload, _ := strings.Cut(string(script), "<<'PULSE_LOG_REQUEST'\n")
+	line, _, _ := strings.Cut(payload, "\n")
+	var q logstore.Request
+	_ = json.Unmarshal([]byte(line), &q)
+	if strings.Contains(string(script), " logs-ack ") {
+		b.acks = append(b.acks, q.Offset)
+		return nil, b.err
+	}
+	b.offsets = append(b.offsets, q.Offset)
+	if b.err != nil {
+		return nil, b.err
+	}
 	return json.Marshal(b.page)
 }
 func testArchive(t *testing.T, b *archiveBackend) *Archive {
@@ -41,8 +58,18 @@ func TestArchiveResumesCursorAndBindsIdentity(t *testing.T) {
 	target := provider.LogTarget{LaunchID: "launch", Name: "vm", UID: "identity", Phase: "active"}
 	a.collect(t.Context(), target)
 	p, _, e := a.Read(t.Context(), "launch", 0)
-	if e != nil || p.Gap || !p.Manifest.Closed || len(p.Frames) != 1 {
+	if e != nil || p.Gap || p.Manifest.Closed || p.Manifest.Hybrid == nil || !p.Manifest.Hybrid.GuestClosed {
 		t.Fatal(p, e)
+	}
+	target.Phase = "done"
+	a.collect(t.Context(), target)
+	p, _, e = a.Read(t.Context(), "launch", 0)
+	var text string
+	for _, f := range p.Frames {
+		text += string(f.Data)
+	}
+	if e != nil || !p.Manifest.Closed || strings.Count(text, "hello") != 1 || !strings.Contains(text, "cleanup observed") {
+		t.Fatal(text, e)
 	}
 	reopened := testArchive(t, b)
 	reopened.root = a.root

@@ -251,11 +251,13 @@ func execute(e Envelope, dir string, uid, gid uint32) (int, error) {
 		}
 	}
 	if err = cmd.Start(); err != nil {
+		log.SetExitCode(-1)
 		return -1, errors.New("worker start failed")
 	}
 	if err = writeAtomic(dir, "pid", []byte(strconv.Itoa(cmd.Process.Pid))); err != nil {
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		_ = cmd.Wait()
+		log.SetExitCode(-1)
 		return -1, err
 	}
 	err = cmd.Wait()
@@ -268,6 +270,7 @@ func execute(e Envelope, dir string, uid, gid uint32) (int, error) {
 		}
 	}
 	_ = writeAtomic(dir, "complete", []byte(strconv.Itoa(code)))
+	log.SetExitCode(code)
 	_ = os.Remove(filepath.Join(dir, "launch.json"))
 	return code, nil
 }

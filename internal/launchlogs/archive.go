@@ -76,6 +76,7 @@ func (a *Archive) run(ctx context.Context) {
 		targets, err := a.provider.LogTargets(short)
 		cancel()
 		if err == nil {
+			targets = a.historyTargets(targets)
 			cached = targets
 		} else {
 			targets = cached
@@ -103,13 +104,13 @@ func (a *Archive) run(ctx context.Context) {
 			a.mu.Lock()
 			var missing []string
 			for id := range a.phases {
-				if !live[id] {
+				if err == nil && !live[id] {
 					missing = append(missing, id)
 				}
 			}
 			a.mu.Unlock()
 			for _, id := range missing {
-				a.fail(id, provider.ErrLogsGone)
+				a.finishMissing(id)
 			}
 			a.mu.Lock()
 			if len(a.phases) > 4096 {
@@ -165,41 +166,10 @@ func (a *Archive) collect(ctx context.Context, t provider.LogTarget) {
 	if m.Closed || m.Interrupted {
 		return
 	}
-	if m.Version == 0 {
-		m = logstore.Manifest{Version: 1, LaunchID: t.LaunchID}
-		if e := logstore.Save(dir, m); e != nil {
-			a.fail(t.LaunchID, logstore.ErrJournal)
-			return
-		}
+	if err := a.collectHybrid(ctx, t, m); err != nil {
+		a.fail(t.LaunchID, logstore.ErrJournal)
 	}
-	short, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	// A bounded burst catches up without starving other VMs.
-	for i := 0; i < 16; i++ {
-		page, e := a.provider.Logs(short, t, m.End)
-		if e != nil {
-			if errors.Is(e, provider.ErrLogsUnavailable) || errors.Is(e, provider.ErrLogsGone) || errors.Is(e, logstore.ErrJournal) {
-				a.fail(t.LaunchID, e)
-			}
-			return
-		}
-		if page.Pending {
-			return
-		}
-		if e = logstore.Mirror(a.root, t.LaunchID, page, *a.config.Compress); e != nil {
-			a.fail(t.LaunchID, logstore.ErrJournal)
-			return
-		}
-		m = page.Manifest
-		m.End = page.Next
-		if page.Manifest.Closed && page.Next == page.Manifest.End {
-			_ = a.provider.AckLogs(short, t, page.Next)
-			return
-		}
-		if len(page.Frames) == 0 || page.Next == page.Manifest.End {
-			return
-		}
-	}
+
 }
 func (a *Archive) fail(id string, e error) {
 	a.mu.Lock()
@@ -302,7 +272,7 @@ func (a *Archive) clean() {
 }
 
 func (a *Archive) preserveHistory(dir, id string) error {
-	r := launchhistory.Record{LaunchID: id}
+	r := launchhistory.Record{LaunchID: id, LogsExpired: true}
 	data, e := launchhistory.ReadJSON(filepath.Join(dir, "identity.json"))
 	if e == nil {
 		var t provider.LogTarget

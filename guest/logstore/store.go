@@ -39,6 +39,18 @@ type Manifest struct {
 	Interrupted bool      `json:"interrupted,omitempty"`
 	Lost        bool      `json:"lost,omitempty"`
 	Updated     time.Time `json:"updated"`
+	ExitCode    *int      `json:"exit_code,omitempty"` // Worker process, never the VM runner.
+	Hybrid      *Hybrid   `json:"hybrid,omitempty"`    // Host-only checkpoint, committed with combined output.
+}
+
+type Hybrid struct {
+	GuestOffset uint64 `json:"guest_offset"`
+	Sequence    uint64 `json:"sequence"`
+	GuestClosed bool   `json:"guest_closed,omitempty"`
+	Failure     string `json:"failure,omitempty"`
+	Phase       string `json:"phase,omitempty"`
+	Observation string `json:"observation,omitempty"`
+	LastError   string `json:"last_error,omitempty"`
 }
 type Frame struct {
 	Sequence  uint64    `json:"sequence,omitempty"`
@@ -372,6 +384,12 @@ func (c *Capture) Close() {
 	}
 }
 
+func (c *Capture) SetExitCode(code int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.m.ExitCode = &code
+}
+
 // Mirror commits a bounded batch before advancing the durable cursor. Range
 // filenames make crash replay idempotent. Compression is synchronous on the host.
 func Mirror(root, id string, p Page, compress bool) error {
@@ -381,6 +399,25 @@ func Mirror(root, id string, p Page, compress bool) error {
 	}
 	if p.Manifest.LaunchID != id {
 		return ErrJournal
+	}
+	// Discard batches published before a crash that never committed their
+	// manifest. Hybrid retries can contain different system observations, so an
+	// uncommitted tail must not become visible alongside the replacement batch.
+	committed, err := Load(dir, id)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	for _, entry := range entries {
+		_, end, ok := batchRange(entry.Name())
+		if ok && end > committed.End {
+			if err := os.Remove(filepath.Join(dir, entry.Name())); err != nil && !os.IsNotExist(err) {
+				return err
+			}
+		}
 	}
 
 	oldName := ""

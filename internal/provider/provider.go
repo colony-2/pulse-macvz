@@ -434,6 +434,9 @@ func (p *Provider) reconcileRecords(ctx context.Context, vms []backend.VM) error
 			if !current.Stopped() {
 				continue
 			}
+			if p.Store.onSave != nil {
+				p.Store.onSave()
+			} // Preserve runner diagnostics before deleting its directory.
 			if e = p.Backend.Delete(ctx, r.Name); e != nil && !backend.IsStatus(e, 404) {
 				if errors.Is(e, backend.ErrBusy) {
 					continue

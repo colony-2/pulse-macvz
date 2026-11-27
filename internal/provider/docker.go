@@ -432,6 +432,9 @@ func (p *Provider) reclaimPair(ctx context.Context, pair *PairRecord) error {
 		if !v.Stopped() {
 			return b.Stop(ctx, v.Name, v.UID)
 		}
+		if p.Store.onSave != nil {
+			p.Store.onSave()
+		} // Preserve runner diagnostics before deleting its directory.
 		if e = p.Backend.Delete(ctx, v.Name); e != nil && !backend.IsStatus(e, 404) {
 			if errors.Is(e, backend.ErrBusy) {
 				return nil // Keep the slot and companion port reserved until deletion.

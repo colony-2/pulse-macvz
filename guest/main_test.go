@@ -208,3 +208,20 @@ func TestCaptureConfigurationIsBoundedAndNotWorkerEnvironment(t *testing.T) {
 		t.Fatal("unbounded segment")
 	}
 }
+
+func TestCapturedWorkerExitStatus(t *testing.T) {
+	dir := t.TempDir()
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := Envelope{Version: 1, LaunchID: "exit-code", Process: Process{Command: []string{sh, "-c", "printf worker-output; exit 7"}, WorkingDir: dir}}
+	code, err := execute(e, dir, uint32(os.Getuid()), uint32(os.Getgid()))
+	if err != nil || code != 7 {
+		t.Fatal(code, err)
+	}
+	p, err := logstore.Read(filepath.Join(dir, "logs"), e.LaunchID, 0)
+	if err != nil || !p.Manifest.Closed || p.Manifest.ExitCode == nil || *p.Manifest.ExitCode != 7 {
+		t.Fatal(p, err)
+	}
+}

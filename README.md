@@ -171,6 +171,15 @@ Logging does not change admission or cancel jobs. Guest capture and
 host archival continue independently of listeners, so a restarted provider can
 resume copying retained output from surviving VMs.
 
+The combined log includes `[pulse TIMESTAMP]` system messages before worker
+output and through cleanup: launch/image identity, startup delivery, VM runner
+diagnostics, capture failures, worker exit status, and cleanup. Worker bytes are
+preserved; provider messages have their own records in the same stream. Worker
+exit status and VM runner exit status are separate; unavailable status is reported
+as unknown. The existing CLI, live subscriptions, and retrieval API all read this
+same log. Restart the provider to enable this for new launches; logging-capable
+0.2.0 guests already expose the completion code and need no image upgrade.
+
 Host archives default to `~/.pulse/vz/logs`, partitioned by owner scope and hashed
 LaunchID. Inspect copied output without opening a second controller:
 

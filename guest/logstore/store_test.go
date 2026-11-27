@@ -243,3 +243,37 @@ func TestReadersDuringCompressionAndRotation(t *testing.T) {
 		}
 	}
 }
+
+func TestMirrorDiscardsUncommittedHybridTail(t *testing.T) {
+	root := t.TempDir()
+	id := "hybrid"
+	frame := func(offset uint64, text string) Frame {
+		return Frame{Offset: offset, Data: []byte(text), CRC: crc32.ChecksumIEEE([]byte(text))}
+	}
+	m := Manifest{Version: 1, LaunchID: id, End: 3, Hybrid: &Hybrid{GuestOffset: 3, Sequence: 1}}
+	if err := Mirror(root, id, Page{Manifest: m, Frames: []Frame{frame(0, "old")}, Next: 3}, false); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate crash after a coalesced batch is written but before its manifest.
+	var raw bytes.Buffer
+	enc := json.NewEncoder(&raw)
+	_ = enc.Encode(frame(0, "old"))
+	_ = enc.Encode(frame(3, "orphan"))
+	if err := Atomic(Dir(root, id), "00000000000000000000-00000000000000000009.log", raw.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	m.End = 14
+	m.Hybrid.GuestOffset = 3
+	m.Hybrid.Sequence = 2
+	if err := Mirror(root, id, Page{Manifest: m, Frames: []Frame{frame(3, "replacement")}, Next: 14}, false); err != nil {
+		t.Fatal(err)
+	}
+	p, err := Read(root, id, 0)
+	var text string
+	for _, f := range p.Frames {
+		text += string(f.Data)
+	}
+	if err != nil || p.Gap || text != "oldreplacement" || p.Manifest.Hybrid.Sequence != 2 {
+		t.Fatal(p, text, err)
+	}
+}

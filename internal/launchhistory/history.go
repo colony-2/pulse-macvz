@@ -19,6 +19,8 @@ import (
 )
 
 type Record struct {
+	LogsExpired       bool                `json:"logs_expired,omitempty"`
+	Runtime           *RuntimeObservation `json:"runtime,omitempty"`
 	Health            *workerhealth.State `json:"health,omitempty"`
 	Version           int                 `json:"version"`
 	LaunchID          string              `json:"launch_id"`
@@ -35,6 +37,12 @@ type Record struct {
 	CleanupObservedAt *time.Time          `json:"cleanup_observed_at,omitempty"`
 	Admission         string              `json:"admission,omitempty"`
 	Phase             string              `json:"last_recorded_phase,omitempty"`
+}
+
+type RuntimeObservation struct {
+	RunnerExit *int                  `json:"runner_exit_code,omitempty"`
+	RunnerLog  string                `json:"runner_log_tail,omitempty"`
+	Delivery   *local.DeliveryStatus `json:"delivery,omitempty"`
 }
 
 func Root(c config.Settings) string {
@@ -98,6 +106,7 @@ func Merge(old, next Record) (Record, error) {
 		return old, ErrIdentity
 	}
 	old.Version = 1
+	old.LogsExpired = old.LogsExpired || next.LogsExpired
 	old.LaunchID = next.LaunchID
 	for _, p := range []struct {
 		dst *string
@@ -114,6 +123,9 @@ func Merge(old, next Record) (Record, error) {
 		old.C2J = next.C2J
 	}
 	if next.ObservedAt != nil && (old.ObservedAt == nil || !next.ObservedAt.Before(*old.ObservedAt)) {
+		if next.Runtime != nil {
+			old.Runtime = next.Runtime
+		}
 		old.ObservedAt = next.ObservedAt
 		if next.Health != nil {
 			old.Health = next.Health

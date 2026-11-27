@@ -67,3 +67,26 @@ func TestLayoutSelectionPrecedesHandoff(t *testing.T) {
 		t.Fatal("ambiguous worker layout accepted")
 	}
 }
+
+func TestLogsWaitForStoppedStartupUntilReconciliationFinishes(t *testing.T) {
+	b := &logBackend{vm: backend.VM{UID: "vm-1", Status: "failed", Conditions: []backend.Condition{{Type: "running", State: "false"}}}}
+	p := &Provider{Backend: b}
+	target := LogTarget{LaunchID: "launch", Name: "vm", UID: "vm-1", Phase: "active"}
+	page, err := p.Logs(t.Context(), target, 12)
+	if err != nil || !page.Pending || page.Next != 12 || b.calls != 0 {
+		t.Fatal(page, err)
+	}
+	target.Phase = "deleting"
+	if _, err := p.Logs(t.Context(), target, 12); !errors.Is(err, ErrLogsGone) {
+		t.Fatal(err)
+	}
+}
+func TestLogsReadWorkerExitFromExistingGuestCompletion(t *testing.T) {
+	raw, _ := json.Marshal(logstore.Page{Manifest: logstore.Manifest{Version: 1, LaunchID: "launch", Closed: true}})
+	b := &logBackend{vm: backend.VM{UID: "vm-1"}, output: append(raw, []byte("\nPULSE_WORKER_EXIT 7\n")...)}
+	p := &Provider{Backend: b}
+	page, err := p.Logs(t.Context(), LogTarget{LaunchID: "launch", Name: "vm", UID: "vm-1"}, 0)
+	if err != nil || page.Manifest.ExitCode == nil || *page.Manifest.ExitCode != 7 {
+		t.Fatal(page, err)
+	}
+}

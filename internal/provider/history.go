@@ -2,9 +2,12 @@ package provider
 
 import (
 	"encoding/json"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/colony-2/pulse-macvz/internal/launchhistory"
@@ -39,11 +42,37 @@ func (p *Provider) EnableHistory() {
 				dir := filepath.Join(p.Config.Endpoint, "vms", r.Name)
 				var identity struct {
 					Scope  string
-					Native struct{ UID string }
+					Native struct {
+						UID      string
+						Delivery *local.DeliveryStatus
+						Spec     struct{ Password string }
+					}
 				}
 				data, e := os.ReadFile(filepath.Join(dir, "pulse.json"))
 				if e == nil && json.Unmarshal(data, &identity) == nil && identity.Scope == p.Config.Scope() && identity.Native.UID == r.UID {
 					h.C2J, _ = local.ReadImageVersion(dir)
+					h.Runtime = &launchhistory.RuntimeObservation{Delivery: identity.Native.Delivery}
+					if raw, err := os.ReadFile(filepath.Join(dir, "pulse.exit")); err == nil {
+						if code, err := strconv.Atoi(strings.TrimSpace(string(raw))); err == nil {
+							h.Runtime.RunnerExit = &code
+						}
+					}
+					// The VZ runner log is independent of guest stdout. Preserve a
+					// bounded tail before VM cleanup; never copy launch scripts/env.
+					if f, err := os.Open(filepath.Join(dir, "pulse.run.log")); err == nil {
+						if st, err := f.Stat(); err == nil && st.Mode().IsRegular() {
+							_, _ = f.Seek(max(0, st.Size()-8192), io.SeekStart)
+							b, _ := io.ReadAll(io.LimitReader(f, 8192))
+							text := string(b)
+							for _, secret := range []string{identity.Native.Spec.Password, r.Job.JobDB} {
+								if secret != "" {
+									text = strings.ReplaceAll(text, secret, "[redacted]")
+								}
+							}
+							h.Runtime.RunnerLog = text
+						}
+						f.Close()
+					}
 				}
 			}
 			if e := launchhistory.Save(launchhistory.Root(p.Config), h); e != nil {

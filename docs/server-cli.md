@@ -153,12 +153,18 @@ archive update times are not substituted for launch times. Retention preserves
 legacy archive identities in history before deleting their log files. The `status`
 command remains a current slot snapshot rather than a historical last-use report.
 
-`logs` prints retained combined worker stdout/stderr, including compressed rotated
+`logs` prints a single combined log: `[pulse TIMESTAMP]` startup/lifecycle messages,
+worker stdout/stderr, and exit/cleanup details, including compressed rotated
 segments. `--follow` (`-F`) waits for new bytes and exits when capture closes; Ctrl-C
 stops waiting. The existing `--launch-id` (`-i`) form remains supported. `--offset`
-is a raw-byte offset, not a line number. Missing output, unavailable guest helpers,
-and interrupted capture are explicit errors; retention gaps and reported byte loss
-produce warnings. Log bytes are emitted unchanged; informational messages go to stderr.
+is a raw-byte offset in the combined stream, not a line number. Missing or corrupt
+archives are explicit errors; retention gaps and reported capture loss produce
+warnings. Worker bytes are emitted unchanged. Provider lifecycle messages
+are stored in the same stream; CLI usage/retention warnings go to stderr. A new
+combined log with interrupted worker capture includes the reason, closes after
+cleanup, and reports incomplete output. Historical worker-only interrupted logs
+retain their original status. Worker exit status is distinct from VM runner exit
+status, and either can be unknown when it was never observed.
 
 Install the updated executable and restart the separate provider to persist the
 new metadata for future launches. Older images need `upgrade` to install the

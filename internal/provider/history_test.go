@@ -25,7 +25,7 @@ func TestHistorySnapshotsAdmissionAndVersionBeforeVMCleanup(t *testing.T) {
 	if e := os.MkdirAll(dir, 0700); e != nil {
 		t.Fatal(e)
 	}
-	raw, _ := json.Marshal(map[string]any{"scope": p.Config.Scope(), "native": map[string]any{"uid": pair.PrimaryUID}})
+	raw, _ := json.Marshal(map[string]any{"scope": p.Config.Scope(), "native": map[string]any{"uid": pair.PrimaryUID, "spec": map[string]string{"password": "PRIVATE-PASSWORD"}, "delivery": map[string]any{"stage": "waiting_for_vm", "attempts": 1}}})
 	if e := os.WriteFile(filepath.Join(dir, "pulse.json"), raw, 0600); e != nil {
 		t.Fatal(e)
 	}
@@ -33,6 +33,12 @@ func TestHistorySnapshotsAdmissionAndVersionBeforeVMCleanup(t *testing.T) {
 		t.Fatal(e)
 	}
 	p.EnableHistory()
+	if e := os.WriteFile(filepath.Join(dir, "pulse.run.log"), []byte("VZ runner: restore failed PRIVATE-PASSWORD"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	if e := os.WriteFile(filepath.Join(dir, "pulse.exit"), []byte("1\n"), 0600); e != nil {
+		t.Fatal(e)
+	}
 	l := launch("history")
 	out, e := p.Submit(t.Context(), []api.Launch{l})
 	if e != nil || out[0].Status != api.Accepted {
@@ -61,6 +67,9 @@ func TestHistorySnapshotsAdmissionAndVersionBeforeVMCleanup(t *testing.T) {
 	h, e = launchhistory.Read(root, "history")
 	if e != nil || h.C2J == nil || h.CleanupObservedAt == nil || h.Phase != "done" {
 		t.Fatal(h, e)
+	}
+	if h.Runtime == nil || h.Runtime.RunnerExit == nil || *h.Runtime.RunnerExit != 1 || h.Runtime.Delivery == nil || h.Runtime.Delivery.Stage != "waiting_for_vm" || !strings.Contains(h.Runtime.RunnerLog, "restore failed") || strings.Contains(h.Runtime.RunnerLog, "PRIVATE-PASSWORD") {
+		t.Fatal("runner diagnostics did not survive VM cleanup or leaked credentials", h.Runtime)
 	}
 }
 func TestHistoryFailureDoesNotStopAdmission(t *testing.T) {
