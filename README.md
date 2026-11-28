@@ -16,7 +16,11 @@ pulse-macvz server --collector pulse.example.com:8443 \
 `make install` builds, signs, and installs `pulse-macvz` in Go's normal binary
 directory. On macOS it points to the executable inside `PulseProvider.app`,
 preserving the established signing identity. `upgrade` drains and refreshes
-prepared images. Stop the pool's existing controller before maintenance.
+prepared images. `setup` and `upgrade` automatically delegate to a running
+`pulse-macvz server` for the same owner and VM home. The server and its collector
+connection stay up; new admissions pause while maintenance runs. Ctrl-C detaches
+from progress without cancelling the server-owned operation. Without a server,
+these commands run directly.
 See [CLI configuration and embedding](docs/server-cli.md).
 
 VMs live in `~/.pulse/vz`. Configuration defaults to
@@ -65,6 +69,8 @@ are preserved). Base preparation expands the guest APFS container and requires
 **at least 30 GiB free** on both the data volume and Nix store before publishing
 the image. This is starting free space, not a reservation against subsequent job
 writes. Clones share unchanged host blocks; 80 GiB is not allocated per worker.
+Preparation checks APFS's actual resize limits after partition-map repair and
+skips growth when the container is already at its maximum size.
 After installing this version, `setup` prepares new bases and suspended templates
 for this storage policy. Existing accepted jobs finish on their original disks;
 their space does not increase in place. `upgrade` also refreshes installed tools.

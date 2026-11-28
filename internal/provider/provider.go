@@ -37,6 +37,7 @@ type Provider struct {
 	preferUntil       time.Time
 	diagnostic        *diagnostics
 	preparationCauses map[string]preparationObservation
+	admissionsPaused  bool // protected by Store.mu; online maintenance only
 }
 
 func New(c config.Settings, b Backend) (*Provider, error) {
@@ -57,6 +58,15 @@ func (p *Provider) Close() error {
 	p.preparationCauses = nil
 	p.Store.mu.Unlock()
 	return p.Store.Close()
+}
+
+func (p *Provider) PauseAdmissions(ctx context.Context, paused bool) error {
+	if err := p.Store.mu.LockContext(ctx); err != nil {
+		return err
+	}
+	defer p.Store.mu.Unlock()
+	p.admissionsPaused = paused
+	return nil
 }
 func (p *Provider) Check(ctx context.Context) error {
 	if e := p.Store.mu.LockContext(ctx); e != nil {
@@ -182,6 +192,11 @@ func (p *Provider) Submit(ctx context.Context, ls []compute.Launch) ([]compute.S
 		if ctx.Err() != nil || p.Store.broken {
 			p.observeError("before dispatch", ctx.Err())
 			out = append(out, p.submission(l.LaunchID, compute.Unavailable))
+			continue
+		}
+		if p.admissionsPaused {
+			p.observe("provider maintenance is in progress")
+			out = append(out, p.submission(l.LaunchID, compute.NoCapacity))
 			continue
 		}
 		if health, ok := p.Backend.(interface{ AdmissionHealth(context.Context) error }); ok {

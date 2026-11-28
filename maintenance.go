@@ -13,6 +13,17 @@ type imageMaintenance interface {
 	RollbackImageUpgrade(context.Context) (bool, error)
 }
 
+// PauseAdmissions fences new launches while preserving validation, existing
+// launch identities, listing, and log subscriptions during online maintenance.
+func (r *Runtime) PauseAdmissions(ctx context.Context, paused bool) error {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if r.closed {
+		return ErrClosed
+	}
+	return r.p.PauseAdmissions(ctx, paused)
+}
+
 func (r *Runtime) ImageUpgradeState() (string, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()

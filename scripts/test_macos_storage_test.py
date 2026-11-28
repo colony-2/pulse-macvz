@@ -9,7 +9,9 @@ ROOT = Path(__file__).resolve().parent.parent
 
 class MacStorage(unittest.TestCase):
     def run_storage(self, *, free=40, model='VirtualMac2,1', busy=1,
-                    grown=False, assigned=False, repair_fails=False, container='disk2'):
+                    grown=False, assigned=False, repair_fails=False, container='disk2',
+                    expanded_during_repair=False, limited=False, resize_fails=False,
+                    limits_fails=False, invalid_limits=False):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             for name in ['data', 'nix']:
@@ -33,6 +35,8 @@ df_test() { printf 'Filesystem blocks used available\ndisk 80000000 1 %s\n' "$FR
 diskutil_test() {
   echo "$*" >> "$CALLS"
   if [[ $1 == repairDisk ]]; then return "$REPAIR"; fi
+  if [[ $1 == apfs && $3 == disk2 && $4 == limits ]]; then [[ $LIMITS_FAIL == 0 ]] || return 1; fi
+  if [[ $1 == apfs && $3 == disk2 && $4 == 0 ]]; then return "$RESIZE_FAIL"; fi
   echo plist
 }
 plutil_test() {
@@ -43,12 +47,17 @@ plutil_test() {
     ParentWholeDisk) echo disk0;;
     APFSContainerSize) echo "$CURRENT";;
     TotalSize) echo 85899345920;;
+    CurrentSize) echo "$AFTER_REPAIR";;
+    MaximumSize) echo "$MAXIMUM";;
     *) return 1;;
   esac
 }
 '''
             env = dict(os.environ, MODEL=model, BUSY=str(busy), FREE=str(free*1024*1024),
                        REPAIR=str(int(repair_fails)), CONTAINER=container,
+                       AFTER_REPAIR=str((80 if grown or expanded_during_repair else 50)*2**30-524288000),
+                       MAXIMUM='invalid' if invalid_limits else str((50 if limited else 80)*2**30-524288000),
+                       RESIZE_FAIL=str(int(resize_fails)), LIMITS_FAIL=str(int(limits_fails)),
                        CURRENT=str((80 if grown else 50)*2**30-524288000), CALLS=str(root/'calls'))
             result = subprocess.run(['bash', '-c', prelude+script+'\ngrow_macos_storage\nmacos_free_space\n'],
                                     env=env, capture_output=True, text=True, timeout=10)
@@ -58,13 +67,33 @@ plutil_test() {
     def test_growth_then_free_space_check(self):
         result, calls = self.run_storage()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('repairDisk disk0\napfs resizeContainer disk2 0', calls)
+        self.assertIn('repairDisk disk0\napfs resizeContainer disk2 limits -plist\napfs resizeContainer disk2 0', calls)
         self.assertIn('40960 MiB available', result.stdout)
 
     def test_already_grown_does_not_repair_again(self):
         result, calls = self.run_storage(grown=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn('repairDisk', calls)
+
+    def test_container_expanded_during_boot_or_repair_is_not_resized_again(self):
+        result, calls = self.run_storage(expanded_during_repair=True, resize_fails=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('repairDisk disk0', calls)
+        self.assertNotIn('resizeContainer disk2 0', calls)
+        self.assertIn('already at maximum size', result.stdout)
+
+    def test_other_partitions_are_not_treated_as_growable_space(self):
+        result, calls = self.run_storage(limited=True, resize_fails=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('resizeContainer disk2 0', calls)
+        result, _ = self.run_storage(limited=True, free=29)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('at least 30 GiB', result.stderr)
+
+    def test_real_resize_or_limit_errors_remain_fatal(self):
+        for options in [dict(resize_fails=True), dict(limits_fails=True), dict(invalid_limits=True)]:
+            result, _ = self.run_storage(**options)
+            self.assertNotEqual(result.returncode, 0)
 
     def test_low_free_space_fails_publication(self):
         result, _ = self.run_storage(free=29, grown=True)

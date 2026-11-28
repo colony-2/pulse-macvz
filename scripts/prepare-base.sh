@@ -27,7 +27,7 @@ macos_free_space() {
   done
 }
 grow_macos_storage() {
-  local info container store whole disk_bytes container_bytes path
+  local info container store whole disk_bytes container_bytes current_bytes maximum_bytes path
   [[ $(/usr/sbin/sysctl -n hw.model) == VirtualMac* ]] || {
     echo 'Refusing disk growth outside a macOS VM' >&2; return 1;
   }
@@ -50,12 +50,25 @@ grow_macos_storage() {
   info=$(/usr/sbin/diskutil info -plist "$whole")
   disk_bytes=$(/usr/bin/plutil -extract TotalSize raw -o - - <<<"$info")
   [[ $disk_bytes =~ ^[0-9]+$ && $container_bytes =~ ^[0-9]+$ ]] || return 1
-  # The normal image has a 500 MiB ISC partition preceding its main container.
-  # Leave already-expanded disks alone. Never delete or move other partitions.
+  # Repair the GPT after the host extends the virtual disk. The size observed
+  # above can become stale as macOS expands the container during boot/repair.
+  # Other partitions can also account for the difference from whole-disk size.
   if (( disk_bytes - container_bytes > 1024 * 1024 * 1024 )); then
-    echo "Growing macOS APFS container $container on $whole (virtual disk $disk_bytes bytes)"
+    echo "Checking macOS partition map on $whole (virtual disk $disk_bytes bytes)"
     /usr/sbin/diskutil repairDisk "$whole" <<<y
+  fi
+  # Use APFS's actual grow-to-fit limits, not the whole disk's capacity. Calling
+  # resizeContainer 0 on an already-full container fails with error -69743.
+  info=$(/usr/sbin/diskutil apfs resizeContainer "$container" limits -plist)
+  current_bytes=$(/usr/bin/plutil -extract CurrentSize raw -o - - <<<"$info")
+  maximum_bytes=$(/usr/bin/plutil -extract MaximumSize raw -o - - <<<"$info")
+  [[ $current_bytes =~ ^[1-9][0-9]*$ && $maximum_bytes =~ ^[1-9][0-9]*$ ]] || return 1
+  (( maximum_bytes >= current_bytes )) || return 1
+  if (( maximum_bytes > current_bytes )); then
+    echo "Growing macOS APFS container $container from $current_bytes to $maximum_bytes bytes"
     /usr/sbin/diskutil apfs resizeContainer "$container" 0
+  else
+    echo "macOS APFS container $container already at maximum size ($current_bytes bytes)"
   fi
 }
 state=/var/db/pulse-tart-base

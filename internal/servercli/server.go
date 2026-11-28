@@ -21,8 +21,9 @@ type runtimeProvider interface {
 
 type runtimeOpener func(serverOptions) (runtimeProvider, error)
 
-// A fresh runtime is constructed for each SDK session, after authentication.
-// Closing it releases controller ownership but never kills accepted native jobs.
+// A provider handle is constructed for each SDK session after authentication.
+// The standalone server supplies a lease on its process-owned pool, so closing
+// a collector session does not close an online maintenance operation.
 type providerFactory struct {
 	constructing bool
 	options      serverOptions
@@ -152,7 +153,23 @@ func (f *providerFactory) close(ctx context.Context) error {
 }
 
 func runServer(ctx context.Context, o serverOptions) error {
-	return runPlugin(ctx, o, openRuntime)
+	return runControlledServer(ctx, o, openRuntime)
+}
+
+func runControlledServer(ctx context.Context, o serverOptions, open runtimeOpener) error {
+	if err := o.transport.validate(o.mode, o.owner); err != nil {
+		return err
+	}
+	pool, err := newOnlinePool(o, open)
+	if err != nil {
+		return err
+	}
+	control, err := startMaintenanceControl(ctx, pool)
+	if err != nil {
+		return errors.Join(err, pool.close())
+	}
+	err = runPlugin(ctx, o, pool.lease)
+	return errors.Join(err, control.close(o.transport.shutdown))
 }
 
 func runPlugin(ctx context.Context, o serverOptions, open runtimeOpener) error {

@@ -10,6 +10,7 @@ import (
 
 	macvz "github.com/colony-2/pulse-macvz"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 )
 
 type serverOptions struct {
@@ -28,6 +29,8 @@ type serverOptions struct {
 	progressMode                                   string
 	version                                        string
 	log                                            io.Writer
+	flags                                          map[string]string
+	progressCallback                               func([]progressRow, time.Duration)
 }
 
 // NewCommand constructs the standalone CLI. Help and validation create no VMs.
@@ -55,12 +58,19 @@ func NewUpgradeCommand() *cobra.Command {
 }
 
 func providerCommand(name, short string, run func(context.Context, serverOptions) error) *cobra.Command {
+	cmd, _ := providerCommandOptions(name, short, run)
+	return cmd
+}
+
+func providerCommandOptions(name, short string, run func(context.Context, serverOptions) error) (*cobra.Command, *serverOptions) {
 	var o serverOptions
 	server := &cobra.Command{
 		Use:   name,
 		Short: short,
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			explicit := map[string]string{}
+			cmd.Flags().Visit(func(f *pflag.Flag) { explicit[f.Name] = f.Value.String() })
 			if err := loadConfiguration(cmd, &o); err != nil {
 				return err
 			}
@@ -76,6 +86,12 @@ func providerCommand(name, short string, run func(context.Context, serverOptions
 			}
 			if err := resolve(); err != nil {
 				return err
+			}
+			o.flags = configurationFlags(cmd)
+			if name == "setup" || name == "upgrade" {
+				if handled, err := requestOnlineMaintenance(cmd.Context(), o, name, explicit); handled || err != nil {
+					return err
+				}
 			}
 			if err := run(cmd.Context(), o); err != nil {
 				return err
@@ -116,7 +132,7 @@ func providerCommand(name, short string, run func(context.Context, serverOptions
 	f.StringVar(&o.endpoint.Address, "docker-worker-address", "192.168.64.1", "Host/worker IPv4 address reachable by macOS Docker guests")
 	f.IntVar(&o.endpoint.PortMin, "docker-port-min", 45000, "First reserved Docker companion bridge port")
 	f.IntVar(&o.endpoint.PortMax, "docker-port-max", 45099, "Last reserved Docker companion bridge port")
-	return server
+	return server, &o
 }
 
 func (o *serverOptions) resolve() error {

@@ -273,12 +273,14 @@ func (r *Runtime) DeliveryObservations(ctx context.Context) ([]DeliveryObservati
 	return nil, nil
 }
 
-// Run reconciles immediately, then every PollInterval. It returns the first
-// observation error so the host can log it and decide its own retry policy.
+// Run reconciles immediately, then every PollInterval. Recovery and controller
+// errors stop the loop, but retained delivery-health failures do not: continued
+// reconciliation is needed to observe preparation and clean up failed guests.
+// AdmissionHealth still gates dispatch and DeliveryHealth remains inspectable.
 // Cancellation stops this loop, not running VM jobs.
 func (r *Runtime) Run(ctx context.Context) error {
 	for {
-		if e := r.Reconcile(ctx); e != nil {
+		if e := r.ReconcileMaintenance(ctx); e != nil {
 			return e
 		}
 		timer := time.NewTimer(r.period)

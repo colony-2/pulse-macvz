@@ -16,6 +16,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/colony-2/pulse-macvz/guest/logstore"
 	"github.com/colony-2/pulse-macvz/internal/backend"
@@ -239,6 +240,64 @@ func TestMaintenanceDoesNotConflateHistoricalHealthWithReconciliation(t *testing
 	}
 	if err := r.DeliveryHealth(t.Context()); !errors.Is(err, b.health) {
 		t.Fatal("delivery health hidden", err)
+	}
+}
+
+type runtimeLoopBackend struct {
+	failingRecoveryBackend
+	iterations int
+	cancel     context.CancelFunc
+}
+
+func (b *runtimeLoopBackend) List(ctx context.Context) ([]backend.VM, error) {
+	b.iterations++
+	if b.iterations == 3 {
+		b.cancel()
+	}
+	return b.failingRecoveryBackend.List(ctx)
+}
+
+func TestRunKeepsReconcilingWithUncertainGuestDelivery(t *testing.T) {
+	for _, failure := range []string{"health only", "recovery", "inventory"} {
+		t.Run(failure, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.Chmod(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			store, err := engine.OpenStore(dir, "loop")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer store.Close()
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			b := &runtimeLoopBackend{cancel: cancel}
+			b.health = errors.New("guest execution may have started")
+			fatal := errors.New("controller failure")
+			if failure == "recovery" {
+				b.recovery = fatal
+			}
+			if failure == "inventory" {
+				b.inventory = fatal
+			}
+			r := &Runtime{p: &engine.Provider{Store: store, Backend: b}, period: time.Millisecond}
+			defer func() {
+				if r.archive != nil {
+					r.archive.Close()
+				}
+			}()
+			err = r.Run(ctx)
+			if failure == "health only" {
+				if !errors.Is(err, context.Canceled) || b.iterations != 3 {
+					t.Fatal("health stopped maintenance", b.iterations, err)
+				}
+			} else if !errors.Is(err, fatal) || b.iterations != 1 {
+				t.Fatal("controller failure hidden", b.iterations, err)
+			}
+			if !errors.Is(r.DeliveryHealth(t.Context()), b.health) {
+				t.Fatal("lost delivery health")
+			}
+		})
 	}
 }
 

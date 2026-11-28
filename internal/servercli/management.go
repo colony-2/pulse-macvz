@@ -44,6 +44,12 @@ func runSetup(ctx context.Context, o serverOptions) error   { return manage(ctx,
 func runUpgrade(ctx context.Context, o serverOptions) error { return manage(ctx, o, true, openManaged) }
 
 func manage(parent context.Context, o serverOptions, upgrade bool, open func(serverOptions) (managedRuntime, error)) (err error) {
+	return manageOwned(parent, o, upgrade, open, true)
+}
+
+// Online maintenance retains the final runtime; direct CLI maintenance closes
+// it. Both paths use the same preparation and rollback machinery.
+func manageOwned(parent context.Context, o serverOptions, upgrade bool, open func(serverOptions) (managedRuntime, error), closeFinal bool) (err error) {
 	if o.managementTimeout <= 0 {
 		return fmt.Errorf("--timeout must be positive")
 	}
@@ -55,7 +61,7 @@ func manage(parent context.Context, o serverOptions, upgrade bool, open func(ser
 		return fmt.Errorf("open provider for maintenance (stop its server first): %w", err)
 	}
 	defer func() {
-		if r != nil {
+		if r != nil && closeFinal {
 			err = errors.Join(err, r.Close())
 		}
 	}()
@@ -70,6 +76,7 @@ func manage(parent context.Context, o serverOptions, upgrade bool, open func(ser
 	wait := func(stage string, ready func() (bool, error)) error {
 		fmt.Fprintln(o.log, stage)
 		reporter := newPreparationReporter(o.log, o.progressMode)
+		reporter.callback = o.progressCallback
 		preparing := stage == "Preparing configured capacity"
 		if preparing {
 			if err := reporter.print(o.log, o.config, r, true); err != nil {

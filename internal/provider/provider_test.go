@@ -358,3 +358,36 @@ func TestDeliveryHealthPreventsNewDispatchWithoutReservingSlots(t *testing.T) {
 		t.Fatal("unhealthy backend dispatched or reserved work")
 	}
 }
+
+func TestMaintenanceAdmissionFencePreservesExistingWork(t *testing.T) {
+	p, f := slotsFixture(t, 2)
+	warmSlots(t, p)
+	existing := launch("before-maintenance")
+	out, err := p.Submit(t.Context(), []compute.Launch{existing})
+	if err != nil || out[0].Status != compute.Accepted {
+		t.Fatal(out, err)
+	}
+	creates := f.creates
+	if err := p.PauseAdmissions(t.Context(), true); err != nil {
+		t.Fatal(err)
+	}
+	invalid := launch("invalid-during-maintenance")
+	invalid.Lease = ""
+	out, err = p.Submit(t.Context(), []compute.Launch{existing, launch("during-maintenance"), invalid})
+	if err != nil || out[0].Status != compute.Accepted || out[1].Status != compute.NoCapacity || out[2].Status != compute.Rejected {
+		t.Fatal(out, err)
+	}
+	if f.creates != creates || f.deletes != 0 || p.Store.data.Records["during-maintenance"] != nil {
+		t.Fatal("admission fence changed work")
+	}
+	if _, err := p.List(t.Context(), compute.ListRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.PauseAdmissions(t.Context(), false); err != nil {
+		t.Fatal(err)
+	}
+	out, err = p.Submit(t.Context(), []compute.Launch{launch("after-maintenance")})
+	if err != nil || out[0].Status != compute.Accepted {
+		t.Fatal(out, err)
+	}
+}

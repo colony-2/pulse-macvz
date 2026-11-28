@@ -28,7 +28,7 @@ func TestLiveVZServer(t *testing.T) {
 	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" || !filepath.IsAbs(binary) {
 		t.Fatal("requires an absolute signed binary on Apple Silicon macOS")
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
 	defer cancel()
 	hostTLS, flags := fixtureTrust(t)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -83,12 +83,27 @@ func TestLiveVZServer(t *testing.T) {
 		}
 	}
 	caps, err := provider.GetCapabilities(ctx)
-	if err != nil || len(caps.Bases) != 2 {
-		t.Fatalf("discovery: %v", err)
+	if err != nil || len(caps.Bases) != 3 {
+		t.Fatalf("discovery: %+v %v", caps, err)
 	}
 	list, err := provider.List(ctx, api.ListRequest{})
 	if err != nil || len(list.Items) != 0 {
 		t.Fatalf("unexpected active work: %v", err)
+	}
+	// Exercise separate CLI processes against the real signed server/runtime.
+	// Their default capacities must not overwrite the running zero-capacity pool.
+	for _, operation := range []string{"setup", "upgrade"} {
+		maintenance := exec.CommandContext(ctx, binary, operation, "--owner", "cli-smoke", "--vm-home", home, "--progress", "linear", "--timeout", "10s")
+		output, err := maintenance.CombinedOutput()
+		if err != nil {
+			t.Fatalf("online %s: %v\n%s", operation, err, output)
+		}
+		if !bytes.Contains(output, []byte("Following server-owned")) {
+			t.Fatalf("%s bypassed online control: %s", operation, output)
+		}
+		if _, err := provider.List(ctx, api.ListRequest{}); err != nil {
+			t.Fatalf("collector handle lost after %s: %v", operation, err)
+		}
 	}
 	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
@@ -109,5 +124,5 @@ func TestLiveVZServer(t *testing.T) {
 	if len(entries) != 0 {
 		t.Fatalf("zero-capacity server created %d VM entries", len(entries))
 	}
-	t.Log("VZ_SERVER_PASS: signed executable, mTLS registration, discovery/list, SIGTERM, zero VMs")
+	t.Log("VZ_SERVER_PASS: signed executable, mTLS registration, discovery/list, online setup/upgrade from separate CLI processes, SIGTERM, zero VMs")
 }

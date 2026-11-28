@@ -20,6 +20,7 @@ type preparationReporter struct {
 	frame            []string
 	width, height    int
 	previous         map[string]string
+	callback         func([]progressRow, time.Duration)
 }
 
 func (p *preparationReporter) print(w io.Writer, c macvz.Config, r managedRuntime, force bool) error {
@@ -42,8 +43,12 @@ func (p *preparationReporter) print(w io.Writer, c macvz.Config, r managedRuntim
 	if !force && signature.String() == p.signature && now.Sub(p.printed) < interval {
 		return nil
 	}
-	if err := p.render(w, rows, now.Sub(p.started), force); err != nil {
-		return err
+	if p.callback != nil {
+		p.callback(rows, now.Sub(p.started))
+	} else {
+		if err := p.render(w, rows, now.Sub(p.started), force); err != nil {
+			return err
+		}
 	}
 	p.signature, p.printed = signature.String(), now
 	return nil

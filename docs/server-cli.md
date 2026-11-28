@@ -203,8 +203,10 @@ every startup. Allow macOS's Local Network prompt for Pulse Provider when it
 first connects. See [VZ signing and qualification](vz-testing.md).
 
 `setup` checks the backend, prepares missing images/templates/allocations, and
-saves settings after capacity is ready. It reuses prepared sources and does not
-connect to Pulse, so collector credentials may be omitted until serving. Pass
+saves settings after capacity is ready. It reuses prepared sources. When the same owner and VM home have a running
+`pulse-macvz server`, the command asks that server to perform maintenance and
+follows its progress. Otherwise it runs directly, without connecting to Pulse;
+collector credentials may be omitted until serving. In direct mode, pass
 collector/TLS flags to `setup` too if they should be saved. Downloads and guest
 preparation can take minutes on first use.
 
@@ -218,7 +220,7 @@ with the same configuration rather than restarting the upgrade. A terminal
 preparation failure restores the previous bases and warms capacity again; the
 command still exits with the original failure so the unsuccessful update is visible.
 
-Ctrl-C stops host reconciliation but does not cancel accepted jobs. A dispatched
+In direct mode, Ctrl-C stops host reconciliation but does not cancel accepted jobs. A dispatched
 base installation runs in a guest service and can finish without the controller
 (launchd on macOS, systemd on Ubuntu). On the next `setup` or normal provider
 reconciliation, the provider checks worker and Docker companion base readiness,
@@ -308,7 +310,7 @@ that `pulseworker` can open it and create a KVM VM without elevated privileges.
 Existing prepared bases are reused; unused Linux allocations created without
 this capability are recycled, while accepted jobs finish normally. Update both
 the provider library and any separately configured VZ runner, then run `setup`
-with the server stopped. Containers launched by a job still need explicit device
+(online when the updated server is running). Containers launched by a job still need explicit device
 access, for example `docker run --device=/dev/kvm ...`.
 
 `upgrade` waits for accepted jobs to finish, retires this owner's allocations,
@@ -317,15 +319,43 @@ selected c2j version. Checkpointed bases are removed only after all configured
 capacity passes readiness checks. For example:
 
 ```sh
-# Stop the provider server first; accepted VM jobs survive server shutdown.
+# The running server performs the upgrade; its collector connection stays up.
 pulse-macvz upgrade --c2j-version latest --timeout 2h
-pulse-macvz server
 ```
 
-Maintenance uses the normal ownership lock and refuses to race another server.
-A timeout or cancellation does not cancel accepted jobs. There is downtime for
-rebuilding capacity. Cancellation leaves partial preparation and the previous
-bases intact for the next maintenance invocation. Disk/identity errors fail
+Online maintenance pauses new admissions while keeping accepted work, listing,
+and launch log retrieval available. Upgrade drains accepted work before replacing
+images; setup reuses ready images and prepares missing capacity. Rebuilding capacity
+still takes time, but the server process and collector connection stay up. A failed
+or timed-out operation leaves new admissions paused until successful maintenance.
+This admission fence survives server restart. To repair a failed online operation,
+start the server if necessary, then rerun setup/upgrade. Existing jobs are never
+cancelled by a maintenance timeout.
+
+Ctrl-C in an online setup/upgrade only detaches the progress display. Repeat the
+same command to attach to the active operation; a different operation or different
+options are rejected while one is running. Collector disconnects do not cancel
+maintenance. If the server stops, the saved operation resumes when that server
+starts again, within the original timeout. Until then, direct CLI maintenance
+refuses to race the pending operation and tells you to restart the server.
+
+Unspecified online options use the running server's configuration. Explicit pool
+options override it, and an explicit `--config` supplies that file's pool options.
+Success saves settings to the server's configuration file, even if the client has
+detached. Collector transport/authentication, state directory, and runner changes
+require a server restart. Use the same `--owner` and `--vm-home` to address the pool.
+
+The server binds an authenticated loopback-only HTTP control endpoint. Its random
+credential, endpoint, operation journal, and ownership lock are private to the
+current user under `<vm-home>/.control/<owner-scope>/`. No public provider API,
+collector credential, or additional exposed network listener is required. The
+ownership lock remains held while maintenance replaces its internal runtime.
+An old server without this control endpoint must be restarted with the updated
+executable once to gain online maintenance. Library consumers embedding only a
+`Runtime` still use direct maintenance; the control service belongs to the CLI server.
+
+Without a running server, maintenance uses the normal ownership lock. Cancellation
+leaves partial preparation and previous bases intact for the next invocation. Disk/identity errors fail
 closed and retain the checkpoint. `upgrade` refreshes guest images/tools, not the host executable:
 install a newer signed app bundle separately, then run it. No background service
 is installed by these commands.
@@ -446,6 +476,14 @@ initialization errors, and reconciliation failures. Credential files are reloade
 on each attempt, so replacing a key or certificate can recover a running server.
 Invalid command-line/configuration options still fail validation before serving.
 
+Guest-delivery health failures (including an uncertain preparation command) do
+not terminate the reconciliation loop or the reverse session. Reconciliation
+continues observing preparation and cleaning up finished VMs. Delivery health
+remains visible and still gates new admissions; it does not authorize replaying
+an uncertain command. Actual recovery or reconciliation errors still trigger
+the reconnect policy above. A failed base requires `setup` to repair it with the
+provider stopped; reconnecting alone does not rebuild that base.
+
 Backoff uses [`cenkalti/backoff`](https://github.com/cenkalti/backoff), starting at
 one second and doubling with 20% jitter. The actual wait is capped at **five
 minutes**, including jitter. A session healthy for one minute resets the delay.
@@ -499,7 +537,7 @@ Existing saved configurations keep explicit settings, including the old
 `--macos-docker-capacity 0`. To enable Docker eligibility for every macOS slot,
 run setup/upgrade with `--macos-docker-capacity=-1`. Existing saved configurations
 keep their explicit base selection. To add both
-versions to an existing single-version setup, stop its controller and run:
+versions to an existing single-version setup, run:
 
 ```sh
 pulse-macvz setup --macos-base all

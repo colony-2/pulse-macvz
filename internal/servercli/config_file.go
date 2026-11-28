@@ -117,13 +117,22 @@ func obsoleteDefault(name, value string) bool {
 }
 
 func saveConfiguration(cmd *cobra.Command, path string) error {
-	saved := savedConfiguration{Version: 1, Flags: map[string]string{}}
+	return saveConfigurationFlags(path, configurationFlags(cmd), cmd.ErrOrStderr())
+}
+
+func configurationFlags(cmd *cobra.Command) map[string]string {
+	flags := map[string]string{}
 	cmd.LocalNonPersistentFlags().VisitAll(func(f *pflag.Flag) {
 		if !persistedFlag(f.Name) || f.Name == "total-capacity" && !f.Changed {
 			return
 		}
-		saved.Flags[f.Name] = f.Value.String()
+		flags[f.Name] = f.Value.String()
 	})
+	return flags
+}
+
+func saveConfigurationFlags(path string, flags map[string]string, log io.Writer) error {
+	saved := savedConfiguration{Version: 1, Flags: flags}
 	data, err := json.MarshalIndent(saved, "", "  ")
 	if err != nil {
 		return err
@@ -150,6 +159,6 @@ func saveConfiguration(cmd *cobra.Command, path string) error {
 	if err = os.Rename(f.Name(), path); err != nil {
 		return err
 	}
-	fmt.Fprintln(cmd.ErrOrStderr(), "Configuration saved:", path)
+	fmt.Fprintln(log, "Configuration saved:", path)
 	return nil
 }
