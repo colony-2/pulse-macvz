@@ -72,6 +72,7 @@ type Client struct {
 	volumeUUID          func(string) (string, error)
 	service             command // launchctl; injectable for lifecycle tests
 	records             map[string]*record
+	published           map[string]string // immutable external sources explicitly authorized by manifest UID
 	ctx                 context.Context
 	cancel              context.CancelFunc
 	workers             map[string]bool
@@ -369,10 +370,29 @@ func (b *Client) Create(ctx context.Context, s backend.Spec) (backend.VM, error)
 		}
 	} else {
 		parent := b.records[s.Image]
+		external := false
+		if parent == nil && b.published[s.Image] != "" {
+			var err error
+			parent, err = b.publishedRecord(s.Image, b.published[s.Image])
+			if err != nil {
+				return backend.VM{}, failure("published source", err)
+			}
+			external = true
+		}
 		if parent == nil {
 			return backend.VM{}, failure("clone source has no native ownership record", nil)
 		}
-		v, e := b.get(ctx, s.Image)
+		v, e := backend.VM{}, error(nil)
+		if external {
+			h, err := b.inspect(ctx, s.Image)
+			e = err
+			v.PowerState = h.State
+			if h.Running {
+				v.PowerState = "running"
+			}
+		} else {
+			v, e = b.get(ctx, s.Image)
+		}
 		if e != nil {
 			return backend.VM{}, failure("create native clone", e)
 		}

@@ -47,6 +47,9 @@ for ((i=0;i<%d;i++)); do
   exit 1
  fi
  if sudo -n journalctl -u pulse-docker-image --no-pager -o cat | grep -q '^PULSE_DOCKER_ENGINE_BASE_READY$'; then
+  sudo -n rm -f /var/lib/dbus/machine-id
+  sudo -n ln -s /etc/machine-id /var/lib/dbus/machine-id
+  sudo -n truncate -s 0 /etc/machine-id
   echo PULSE_BASE_READY
   sync
   sudo -n shutdown -h now

@@ -27,8 +27,8 @@ func NewSetupCommand() *cobra.Command {
 	return servercli.NewSetupCommand()
 }
 
-// NewUpgradeCommand constructs an upgrade subcommand that drains accepted
-// work and rebuilds prepared images. It uses the same configuration, flags,
+// NewUpgradeCommand constructs an upgrade subcommand that independently builds
+// and atomically publishes prepared images without draining accepted work. It uses the same configuration, flags,
 // progress, and parent inheritance as NewSetupCommand.
 func NewUpgradeCommand() *cobra.Command {
 	return servercli.NewUpgradeCommand()
@@ -50,3 +50,6 @@ func NewLogsCommand() *cobra.Command { return servercli.NewLogsCommand() }
 // NewLaunchesCommand lists retained launch history and supplies show and health subcommands.
 // It is read-only and can run alongside the active reverse provider.
 func NewLaunchesCommand() *cobra.Command { return servercli.NewLaunchesCommand() }
+
+// NewCleanCommand removes unreferenced immutable generations.
+func NewCleanCommand() *cobra.Command { return servercli.NewCleanCommand() }

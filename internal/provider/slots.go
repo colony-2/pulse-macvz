@@ -559,6 +559,29 @@ func (p *Provider) Slots() ([]SlotStatus, error) {
 		return nil, err
 	}
 	statuses := []SlotStatus{}
+	if p.Config.OnDemand {
+		m, err := p.Catalog.Current()
+		if err != nil {
+			m.Images = nil
+		}
+		for _, g := range p.Config.Slots {
+			phase := "unavailable"
+			if img, ok := m.Images["base:"+g.Base]; ok && img.Contract == p.Config.BaseContract(p.base(g.Base)) {
+				phase = "ready"
+				recovery, e := p.Catalog.Recovery(m.ID, g.Base)
+				if e != nil || recovery.Failures >= 3 {
+					phase = "quarantine"
+				}
+			}
+			for i := 1; i <= g.Count; i++ {
+				id := fmt.Sprintf("%s-%04d", g.Name, i)
+				statuses = append(statuses, SlotStatus{ID: id, Phase: phase, Busy: p.slotBusy(id)})
+			}
+		}
+		sort.Slice(statuses, func(i, j int) bool { return statuses[i].ID < statuses[j].ID })
+		return statuses, nil
+	}
+
 	for _, s := range p.Store.data.Slots {
 		statuses = append(statuses, SlotStatus{ID: s.ID, Phase: s.Phase, Worker: s.Worker, Template: s.Name, MAC: s.MAC, Busy: p.slotBusy(s.ID)})
 	}

@@ -409,7 +409,7 @@ func TestOnlineTimeoutKeepsAdmissionsPausedAndAllowsRepair(t *testing.T) {
 		t.Fatal(err)
 	}
 	failed := awaitOperation(t, c)
-	if failed.State != "failed" || !strings.Contains(failed.Error, "deadline") || !r.paused.Load() {
+	if failed.State != "failed" || (!strings.Contains(failed.Error, "deadline") && !strings.Contains(failed.Error, "timeout")) || !r.paused.Load() {
 		t.Fatal(failed, r.paused.Load())
 	}
 	r.ready.Store(true)
@@ -421,42 +421,31 @@ func TestOnlineTimeoutKeepsAdmissionsPausedAndAllowsRepair(t *testing.T) {
 	}
 }
 
-func TestOnlineCLIUsesServerSettingsAndPersistsOverrides(t *testing.T) {
+func TestImageCLIIsIndependentOfRunningServer(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	o := onlineTestOptions(t)
-	o.c2j = "v1.2.3"
-	o.flags["c2j-version"] = o.c2j
-	if err := o.resolvePool(); err != nil {
-		t.Fatal(err)
-	}
 	var opens atomic.Int32
 	p, _ := testControl(t, o, func(serverOptions) (runtimeProvider, error) {
 		opens.Add(1)
-		next := &onlineFake{}
-		next.ready.Store(true)
-		return next, nil
+		r := &onlineFake{}
+		r.ready.Store(true)
+		return r, nil
 	})
-	cmd := providerCommand("setup", "", func(context.Context, serverOptions) error { t.Fatal("opened offline controller"); return nil })
+	var built serverOptions
+	cmd := providerCommand("setup", "", func(_ context.Context, options serverOptions) error { built = options; return nil })
 	cmd.SetErr(io.Discard)
-	cmd.SetArgs([]string{"--vm-home", o.vmHome, "--bootstrap-timeout", "30m", "--progress", "linear"})
+	cmd.SetArgs([]string{"--vm-home", o.vmHome, "--bootstrap-timeout", "30m", "--progress", "linear", "--c2j-version", "v1.2.3"})
 	if err := cmd.ExecuteContext(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+	if built.config.C2JVersion != "v1.2.3" || built.config.BootstrapTimeout != 30*time.Minute {
+		t.Fatal("independent builder options lost", built.config)
+	}
 	p.mu.RLock()
-	got := p.options
+	busy := p.busy
 	p.mu.RUnlock()
-	if got.config.C2JVersion != "v1.2.3" || *got.config.VMCounts.Linux != 0 || *got.config.VMCounts.MacOS != 1 || got.config.BootstrapTimeout != 30*time.Minute {
-		t.Fatal("CLI defaults overwrote server settings", got.config)
-	}
-	var saved savedConfiguration
-	if err := readControlJSON(o.configPath, &saved); err != nil {
-		t.Fatal(err)
-	}
-	if saved.Flags["bootstrap-timeout"] != "30m0s" || saved.Flags["c2j-version"] != "v1.2.3" || saved.Flags["timeout"] != "" {
-		t.Fatal(saved)
-	}
-	if opens.Load() != 2 {
-		t.Fatal("changed settings were not applied", opens.Load())
+	if busy || opens.Load() != 1 {
+		t.Fatal("CLI coordinated with or replaced server runtime")
 	}
 }
 
@@ -483,7 +472,7 @@ func TestOnlineMaintenanceThroughReverseSDK(t *testing.T) {
 	var opened atomic.Int32
 	home := filepath.Join(t.TempDir(), "pool")
 	cmd := newCommand(func(ctx context.Context, o serverOptions) error {
-		return runControlledServer(ctx, o, func(serverOptions) (runtimeProvider, error) {
+		return runLegacyControlledTestServer(ctx, o, func(serverOptions) (runtimeProvider, error) {
 			if opened.Add(1) == 1 {
 				return old, nil
 			}
@@ -512,7 +501,13 @@ func TestOnlineMaintenanceThroughReverseSDK(t *testing.T) {
 		}
 	}
 	first := waitProvider(0)
-	upgrade := NewUpgradeCommand()
+	upgrade := providerCommand("upgrade", "legacy maintenance protocol test", func(ctx context.Context, o serverOptions) error {
+		handled, err := requestOnlineMaintenance(ctx, o, "upgrade", map[string]string{"timeout": "10s"})
+		if !handled && err == nil {
+			return errors.New("legacy endpoint unavailable")
+		}
+		return err
+	})
 	upgrade.SetErr(io.Discard)
 	upgrade.SetArgs([]string{"--vm-home", home, "--timeout", "10s"})
 	maintenanceDone := make(chan error, 1)
@@ -586,4 +581,17 @@ func TestOnlineFailedOperationKeepsAdmissionFenceAcrossRestart(t *testing.T) {
 	if state := awaitOperation(t, restarted); state.State != "complete" || ready.paused.Load() {
 		t.Fatal(state)
 	}
+}
+
+func runLegacyControlledTestServer(ctx context.Context, o serverOptions, open runtimeOpener) error {
+	p, err := newOnlinePool(o, open)
+	if err != nil {
+		return err
+	}
+	c, err := startMaintenanceControl(ctx, p)
+	if err != nil {
+		return errors.Join(err, p.close())
+	}
+	err = runPlugin(ctx, o, p.lease)
+	return errors.Join(err, c.close(o.transport.shutdown))
 }

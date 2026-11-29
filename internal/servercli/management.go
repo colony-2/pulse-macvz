@@ -40,8 +40,8 @@ func openManaged(o serverOptions) (managedRuntime, error) {
 	return r.(managedRuntime), nil
 }
 
-func runSetup(ctx context.Context, o serverOptions) error   { return manage(ctx, o, false, openManaged) }
-func runUpgrade(ctx context.Context, o serverOptions) error { return manage(ctx, o, true, openManaged) }
+func runSetup(ctx context.Context, o serverOptions) error   { return publishImages(ctx, o, false) }
+func runUpgrade(ctx context.Context, o serverOptions) error { return publishImages(ctx, o, true) }
 
 func manage(parent context.Context, o serverOptions, upgrade bool, open func(serverOptions) (managedRuntime, error)) (err error) {
 	return manageOwned(parent, o, upgrade, open, true)

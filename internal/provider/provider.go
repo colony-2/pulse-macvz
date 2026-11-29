@@ -12,6 +12,7 @@ import (
 
 	"github.com/colony-2/pulse-macvz/internal/backend"
 	"github.com/colony-2/pulse-macvz/internal/config"
+	"github.com/colony-2/pulse-macvz/internal/generations"
 	"github.com/colony-2/pulse-macvz/internal/workerhealth"
 	compute "github.com/colony-2/pulse-provider-api"
 )
@@ -32,6 +33,7 @@ type Provider struct {
 	Setup      func(context.Context) ([]byte, error)
 	BaseScript []byte
 	Assets     fs.FS
+	Catalog    *generations.Store
 	// A short-lived pool preparation hint, never a queued launch or lease.
 	preferredGroup    string
 	preferUntil       time.Time
@@ -51,7 +53,11 @@ func New(c config.Settings, b Backend) (*Provider, error) {
 	return Attach(c, b, s), nil
 }
 func Attach(c config.Settings, b Backend, s *Store) *Provider {
-	return &Provider{Config: c, Store: s, Backend: b}
+	p := &Provider{Config: c, Store: s, Backend: b}
+	if c.OnDemand {
+		p.Catalog = generations.New(c.Endpoint, c.OwnerID)
+	}
+	return p
 }
 func (p *Provider) Close() error {
 	p.Store.mu.Lock()
@@ -127,7 +133,7 @@ func (p *Provider) Submit(ctx context.Context, ls []compute.Launch) ([]compute.S
 		if err := p.Store.refresh(); err != nil {
 			return nil, err
 		}
-		if err := p.recoverPublishedSources(ctx); err != nil {
+		if err := p.recoverAdmissionSources(ctx); err != nil {
 			return nil, err
 		}
 		inventory, err := p.Backend.List(ctx)
@@ -162,7 +168,7 @@ func (p *Provider) Submit(ctx context.Context, ls []compute.Launch) ([]compute.S
 		l = copyLaunch(l)
 		hash := p.launchHash(l)
 		if old := p.Store.data.Records[l.LaunchID]; old != nil {
-			if p.Store.properties != nil {
+			if p.Store.properties != nil && !p.Config.OnDemand {
 				p.observe("launch ID already belongs to an existing VM; Pulse must submit each launch only once")
 				out = append(out, p.submission(l.LaunchID, compute.Rejected))
 				continue
@@ -197,6 +203,10 @@ func (p *Provider) Submit(ctx context.Context, ls []compute.Launch) ([]compute.S
 		if p.admissionsPaused {
 			p.observe("provider maintenance is in progress")
 			out = append(out, p.submission(l.LaunchID, compute.NoCapacity))
+			continue
+		}
+		if p.Config.OnDemand {
+			out = append(out, p.submitCold(ctx, l, hash))
 			continue
 		}
 		if health, ok := p.Backend.(interface{ AdmissionHealth(context.Context) error }); ok {
@@ -389,12 +399,18 @@ func (p *Provider) Reconcile(ctx context.Context) error {
 	if e = p.reconcileRecords(ctx, vms); e != nil {
 		return e
 	}
+	if p.Config.OnDemand {
+		return p.reconcileCold(ctx)
+	}
 
 	if e := p.retireObsoleteBuilders(ctx, vms); e != nil {
 		return e
 	}
 	if e := p.reconcileImages(ctx); e != nil {
 		return e
+	}
+	if p.Config.ImagesOnly {
+		return nil
 	}
 	if e := p.reconcileSlots(ctx); e != nil {
 		return e

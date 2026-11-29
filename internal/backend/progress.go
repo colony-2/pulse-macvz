@@ -10,6 +10,7 @@ import (
 type TransferProgress struct {
 	Stage          string
 	Current, Total int64
+	Reused         int64 // Verified cached or resumed prefix bytes, excluded from network rate.
 }
 
 type SourceProgress struct {

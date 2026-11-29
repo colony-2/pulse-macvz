@@ -105,9 +105,9 @@ func (r *Runtime) Submit(ctx context.Context, launches []api.Launch, options api
 	return results, subscription, err
 }
 
-// GetCapabilities returns the complete configured catalog in Config.Bases order.
-// It does not inspect slot availability or contact the backend. Returned slices
-// belong to the caller; no SSH credentials or image configuration are exposed.
+// GetCapabilities returns an authoritative catalog in Config.Bases order. Cold
+// consumers advertise only compatible published sources outside recovery fences.
+// Occupied slots do not remove support. No credentials or image internals are exposed.
 func (r *Runtime) GetCapabilities(ctx context.Context) (api.Capabilities, error) {
 	if err := ctx.Err(); err != nil {
 		return api.Capabilities{}, err
@@ -119,6 +119,9 @@ func (r *Runtime) GetCapabilities(ctx context.Context) (api.Capabilities, error)
 	}
 	if r.closed {
 		return api.Capabilities{}, ErrClosed
+	}
+	if r.p.Config.OnDemand {
+		return r.p.ColdCapabilities(ctx)
 	}
 	out := api.Capabilities{BasesComplete: true, Bases: make([]api.BaseCapabilities, 0, len(r.p.Config.Bases))}
 	for _, b := range r.p.Config.Bases {
@@ -273,17 +276,23 @@ func (r *Runtime) DeliveryObservations(ctx context.Context) ([]DeliveryObservati
 	return nil, nil
 }
 
-// Run reconciles immediately, then every PollInterval. Recovery and controller
-// errors stop the loop, but retained delivery-health failures do not: continued
+// Run reconciles immediately, then every PollInterval. Published-image providers
+// retry observation/cleanup failures with bounded backoff; continued
 // reconciliation is needed to observe preparation and clean up failed guests.
 // AdmissionHealth still gates dispatch and DeliveryHealth remains inspectable.
 // Cancellation stops this loop, not running VM jobs.
 func (r *Runtime) Run(ctx context.Context) error {
+	delay := r.period
 	for {
 		if e := r.ReconcileMaintenance(ctx); e != nil {
-			return e
+			if !r.p.Config.OnDemand || ctx.Err() != nil || errors.Is(e, ErrClosed) {
+				return e
+			}
+			delay = min(max(delay*2, time.Second), 5*time.Minute)
+		} else {
+			delay = r.period
 		}
-		timer := time.NewTimer(r.period)
+		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
 			timer.Stop()

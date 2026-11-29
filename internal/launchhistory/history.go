@@ -19,6 +19,7 @@ import (
 )
 
 type Record struct {
+	Generation        string              `json:"generation,omitempty"`
 	LogsExpired       bool                `json:"logs_expired,omitempty"`
 	Runtime           *RuntimeObservation `json:"runtime,omitempty"`
 	Health            *workerhealth.State `json:"health,omitempty"`
@@ -96,7 +97,7 @@ func Merge(old, next Record) (Record, error) {
 	if old.LaunchID != "" && old.LaunchID != next.LaunchID {
 		return old, ErrIdentity
 	}
-	pairs := [][2]string{{old.VMUID, next.VMUID}, {old.VMName, next.VMName}, {old.InstanceID, next.InstanceID}, {old.Tenant, next.Tenant}, {old.JobID, next.JobID}, {old.Base, next.Base}, {old.Slot, next.Slot}}
+	pairs := [][2]string{{old.Generation, next.Generation}, {old.VMUID, next.VMUID}, {old.VMName, next.VMName}, {old.InstanceID, next.InstanceID}, {old.Tenant, next.Tenant}, {old.JobID, next.JobID}, {old.Base, next.Base}, {old.Slot, next.Slot}}
 	for _, p := range pairs {
 		if p[0] != "" && p[1] != "" && p[0] != p[1] {
 			return old, ErrIdentity
@@ -111,7 +112,7 @@ func Merge(old, next Record) (Record, error) {
 	for _, p := range []struct {
 		dst *string
 		src string
-	}{{&old.InstanceID, next.InstanceID}, {&old.Tenant, next.Tenant}, {&old.JobID, next.JobID}, {&old.VMName, next.VMName}, {&old.VMUID, next.VMUID}, {&old.Slot, next.Slot}, {&old.Base, next.Base}} {
+	}{{&old.Generation, next.Generation}, {&old.InstanceID, next.InstanceID}, {&old.Tenant, next.Tenant}, {&old.JobID, next.JobID}, {&old.VMName, next.VMName}, {&old.VMUID, next.VMUID}, {&old.Slot, next.Slot}, {&old.Base, next.Base}} {
 		if p.src != "" {
 			*p.dst = p.src
 		}

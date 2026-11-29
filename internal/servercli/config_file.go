@@ -21,7 +21,7 @@ type savedConfiguration struct {
 
 func persistedFlag(name string) bool {
 	switch name {
-	case "config", "timeout", "progress", "help", "version", "json", "reconnect-attempts":
+	case "config", "timeout", "progress", "help", "version", "json", "dry-run", "downloads", "reconnect-attempts":
 		return false
 	}
 	return true

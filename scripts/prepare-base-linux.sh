@@ -28,7 +28,14 @@ UNIT
   systemctl start --no-block pulse-tart-build.service
  fi
  for ((i=0;i<$2;i++)); do
-  if [[ -f /var/lib/pulse-tart-build/ready ]]; then cat /opt/pulse-tart-image/c2j-version 2>/dev/null || true; echo PULSE_BASE_READY; sync; shutdown -h now; exit 0; fi
+  if [[ -f /var/lib/pulse-tart-build/ready ]]; then
+   cat /opt/pulse-tart-image/c2j-version 2>/dev/null || true
+   # Every cold clone gets a systemd machine ID on its first boot.
+   rm -f /var/lib/dbus/machine-id
+   ln -s /etc/machine-id /var/lib/dbus/machine-id
+   : > /etc/machine-id
+   echo PULSE_BASE_READY; sync; shutdown -h now; exit 0
+  fi
   if systemctl is-failed --quiet pulse-tart-build; then echo PULSE_BASE_FAILED; tail -c 10000 /var/log/pulse-tart-build.log; exit 1; fi
   sleep 1
  done
@@ -36,10 +43,13 @@ UNIT
 fi
 rm -f /var/lib/pulse-tart-build/ready
 export DEBIAN_FRONTEND=noninteractive HOME=/root
-apt-get update
+# Only this disposable builder owns package preparation. Disable periodic
+# triggers before they race apt; allow any already-running transaction to finish.
+systemctl disable --now apt-daily.timer apt-daily-upgrade.timer
+apt-get -o DPkg::Lock::Timeout=900 update
 # Fresh Ubuntu boots may still be applying unattended updates. Let apt wait
 # for its own lock rather than failing a disposable builder immediately.
-apt-get -o DPkg::Lock::Timeout=300 install -y nix-bin nix-setup-systemd curl ca-certificates git xz-utils python3
+apt-get -o DPkg::Lock::Timeout=900 install -y nix-bin nix-setup-systemd curl ca-certificates git xz-utils python3
 systemctl enable --now nix-daemon.socket
 export PATH=/nix/var/nix/profiles/default/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin
 /bin/bash "$bundle/setup-linux-nix.sh"

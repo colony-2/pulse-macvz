@@ -9,12 +9,13 @@ umask 077
 version=$1
 [[ ! -e /var/db/pulse-tart/intent && ! -e /var/db/pulse-macvz/intent && ! -e /var/lib/pulse-docker/disk-ready ]]
 export DEBIAN_FRONTEND=noninteractive
+systemctl disable --now apt-daily.timer apt-daily-upgrade.timer
 if ! command -v docker >/dev/null || [[ $(docker --version) != *" $version,"* ]]; then
  apt-get update
  # Drain the complete producer under pipefail, including large inventories.
  selected=$(apt-cache madison docker.io | awk -v v="$version" '!found && $3 ~ "^([0-9]+:)?" v "([+~.-]|$)" {print $3;found=1}')
  [[ -n $selected ]]
- apt-get -o DPkg::Lock::Timeout=300 install -y "docker.io=$selected" docker-buildx docker-compose-v2 openssh-server e2fsprogs
+ apt-get -o DPkg::Lock::Timeout=900 install -y "docker.io=$selected" docker-buildx docker-compose-v2 openssh-server e2fsprogs
 fi
 [[ $(docker --version) == *" $version,"* ]]
 docker buildx version

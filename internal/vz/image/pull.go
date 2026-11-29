@@ -104,7 +104,17 @@ func Pull(ctx context.Context, reference, destination string) error {
 	return pull(ctx, reference, destination, nil)
 }
 
+// PullCached retains verified compressed layers and interrupted downloads across
+// processes. Assembly remains private and is discarded on failure.
+func PullCached(ctx context.Context, reference, destination, cache string) error {
+	return pullCached(ctx, reference, destination, nil, cache)
+}
+
 func pull(ctx context.Context, reference, destination string, options []remote.Option) error {
+	return pullCached(ctx, reference, destination, options, "")
+}
+
+func pullCached(ctx context.Context, reference, destination string, options []remote.Option, cache string) error {
 	backend.ReportProgress(ctx, backend.TransferProgress{Stage: "manifest"})
 	ref, err := name.NewDigest(reference, name.StrictValidation)
 	if err != nil {
@@ -131,6 +141,18 @@ func pull(ctx context.Context, reference, destination string, options []remote.O
 		transfer.total += layer.descriptor.Size
 	}
 	transfer.report("downloading")
+	fetch := func(desc v1.Descriptor, consume func(io.Reader) error) error {
+		if cache == "" {
+			return fetchLayer(ctx, ref, desc, options, consume, transfer)
+		}
+		f, err := cachedBlob(ctx, cache, ref, desc, transfer)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		transfer.report("extracting")
+		return consume(f)
+	}
 	if err = os.Mkdir(destination, 0700); err != nil {
 		return err
 	}
@@ -148,7 +170,7 @@ func pull(ctx context.Context, reference, destination string, options []remote.O
 		if err != nil {
 			return err
 		}
-		err = fetchLayer(ctx, ref, item.descriptor, options, func(r io.Reader) error { _, err := io.Copy(f, r); return err }, transfer)
+		err = fetch(item.descriptor, func(r io.Reader) error { _, err := io.Copy(f, r); return err })
 		if err == nil {
 			err = f.Sync()
 		}
@@ -171,7 +193,7 @@ func pull(ctx context.Context, reference, destination string, options []remote.O
 		}
 		hash := sha256.New()
 		output := &limitedOutput{writer: io.MultiWriter(&sparseWriter{file: disk}, hash), remaining: layer.size}
-		err = fetchLayer(ctx, ref, layer.descriptor, options, func(r io.Reader) error { return readAppleLZ4(r, output) }, transfer)
+		err = fetch(layer.descriptor, func(r io.Reader) error { return readAppleLZ4(r, output) })
 		if err != nil {
 			return err
 		}
@@ -245,6 +267,7 @@ func (r *countReader) Read(p []byte) (int, error) {
 }
 
 type transferCounter struct {
+	reused         int64
 	ctx            context.Context
 	current, total int64
 	last           time.Time
@@ -252,7 +275,7 @@ type transferCounter struct {
 
 func (t *transferCounter) report(stage string) {
 	t.last = time.Now()
-	backend.ReportProgress(t.ctx, backend.TransferProgress{Stage: stage, Current: t.current, Total: t.total})
+	backend.ReportProgress(t.ctx, backend.TransferProgress{Stage: stage, Current: t.current, Total: t.total, Reused: t.reused})
 }
 
 type limitedOutput struct {

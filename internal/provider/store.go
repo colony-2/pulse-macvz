@@ -22,6 +22,7 @@ import (
 var ErrState = errors.New("provider state unavailable")
 
 type Record struct {
+	Generation  string              `json:"generation,omitempty"`
 	Health      *workerhealth.State `json:"health,omitempty"`
 	diagnostic  string              // Latest in-memory outcome detail; never persisted.
 	LaunchID    string              `json:"launch_id"`

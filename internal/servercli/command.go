@@ -10,7 +10,6 @@ import (
 
 	macvz "github.com/colony-2/pulse-macvz"
 	"github.com/spf13/cobra"
-	"github.com/spf13/pflag"
 )
 
 type serverOptions struct {
@@ -43,18 +42,18 @@ func NewCommand(version string) *cobra.Command {
 func newCommand(run func(context.Context, serverOptions) error) *cobra.Command {
 	root := &cobra.Command{Use: "pulse-macvz", Short: "Run a Pulse VM provider", SilenceUsage: true, SilenceErrors: true}
 	root.AddCommand(providerCommand("server", "Serve a VM provider through Pulse's outbound or inbound plugin", run))
-	root.AddCommand(NewSetupCommand(), NewUpgradeCommand(), NewStatusCommand(), NewImagesCommand(), NewLogsCommand(), NewLaunchesCommand())
+	root.AddCommand(NewSetupCommand(), NewUpgradeCommand(), NewCleanCommand(), NewStatusCommand(), NewImagesCommand(), NewLogsCommand(), NewLaunchesCommand())
 	return root
 }
 
 // NewSetupCommand constructs the shared setup subcommand.
 func NewSetupCommand() *cobra.Command {
-	return providerCommand("setup", "Prepare or resume configured VM capacity, reusing completed images", runSetup)
+	return providerCommand("setup", "Publish prepared cold images or resume an interrupted build", runSetup)
 }
 
 // NewUpgradeCommand constructs the shared upgrade subcommand.
 func NewUpgradeCommand() *cobra.Command {
-	return providerCommand("upgrade", "Drain accepted work and rebuild this owner's prepared images", runUpgrade)
+	return providerCommand("upgrade", "Build and publish new images without draining accepted jobs", runUpgrade)
 }
 
 func providerCommand(name, short string, run func(context.Context, serverOptions) error) *cobra.Command {
@@ -69,8 +68,6 @@ func providerCommandOptions(name, short string, run func(context.Context, server
 		Short: short,
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			explicit := map[string]string{}
-			cmd.Flags().Visit(func(f *pflag.Flag) { explicit[f.Name] = f.Value.String() })
 			if err := loadConfiguration(cmd, &o); err != nil {
 				return err
 			}
@@ -88,11 +85,6 @@ func providerCommandOptions(name, short string, run func(context.Context, server
 				return err
 			}
 			o.flags = configurationFlags(cmd)
-			if name == "setup" || name == "upgrade" {
-				if handled, err := requestOnlineMaintenance(cmd.Context(), o, name, explicit); handled || err != nil {
-					return err
-				}
-			}
 			if err := run(cmd.Context(), o); err != nil {
 				return err
 			}
@@ -111,7 +103,7 @@ func providerCommandOptions(name, short string, run func(context.Context, server
 	f.DurationVar(&o.logging.MaxAge, "log-max-age", 7*24*time.Hour, "Completed host log retention")
 	f.StringVarP(&o.configPath, "config", "f", "", "Configuration file (default ~/.pulse/vz/provider.json; explicit flags override saved settings)")
 	if name != "server" && !inspectionCommand(name) {
-		f.DurationVar(&o.managementTimeout, "timeout", 2*time.Hour, "Maximum preparation/drain time; timeout never cancels accepted jobs")
+		f.DurationVar(&o.managementTimeout, "timeout", 2*time.Hour, "Maximum candidate preparation and validation time; accepted jobs are unaffected")
 		f.StringVar(&o.progressMode, "progress", "auto", "Preparation display: auto, interactive, or linear (redirected output is always linear)")
 	}
 	o.transport.flags(f)
@@ -201,5 +193,5 @@ func (o *serverOptions) resolvePool() error {
 }
 
 func inspectionCommand(name string) bool {
-	return name == "status" || name == "images" || name == "logs" || name == "launches" || name == "show" || name == "health"
+	return name == "clean" || name == "status" || name == "images" || name == "logs" || name == "launches" || name == "show" || name == "health"
 }

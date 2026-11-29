@@ -99,6 +99,9 @@ func (a *Archive) collectHybrid(ctx context.Context, t provider.LogTarget, m log
 			submitted = history.SubmittedAt.Format(time.RFC3339Nano)
 		}
 		b.system(fmt.Sprintf("launch=%q tenant=%q job=%q VM=%q base=%q c2j=%q submitted=%s", t.LaunchID, t.Job.TenantID, t.Job.JobID, t.Name, history.Base, version, submitted))
+		if history.Generation != "" {
+			b.system(fmt.Sprintf("image generation=%q", history.Generation))
+		}
 	}
 	h := b.m.Hybrid
 	if h.Phase != t.Phase {

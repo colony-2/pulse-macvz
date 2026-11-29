@@ -110,3 +110,19 @@ func TestFetch(t *testing.T) {
 		t.Fatal("canceled request succeeded")
 	}
 }
+
+func TestColdStartupAllowancesRemainBounded(t *testing.T) {
+	for _, seconds := range []int64{120, 240, 1 << 62} {
+		s := State{StartupGraceSeconds: seconds}
+		start := time.Now().UTC()
+		deadline := time.Duration(min(seconds, 300))*time.Second + FailureGrace
+		for elapsed := time.Duration(0); elapsed < deadline; elapsed += Interval {
+			if s.Observe(start.Add(elapsed), Observation{Supported: true, Failure: "starting"}, elapsed == 0) {
+				t.Fatalf("grace=%d reaped at %s", seconds, elapsed)
+			}
+		}
+		if !s.Observe(start.Add(deadline), Observation{Supported: true, Failure: "still unavailable"}, false) {
+			t.Fatal("unbounded cold grace", seconds)
+		}
+	}
+}

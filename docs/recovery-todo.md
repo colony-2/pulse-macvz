@@ -1,6 +1,83 @@
 # Provider recovery TODO
 
-Incident: 2026-11-21. Restore the server pool before further feature work.
+## Unattended operation and rolling upgrades — 2026-11-28
+
+Implemented in this working tree. Production has not been upgraded. Qualification
+and remaining host-specific work are recorded separately below; historical
+incident checklists are not a statement of current pool health.
+
+### Implemented
+
+- [x] Immutable, prepared, cleanly stopped macOS and Linux images; private
+  copy-on-write cold clones on admission. Fresh ECID/MAC on macOS, MAC and machine
+  ID on Linux. Logical slots; no new suspended templates or warm idle allocations.
+- [x] On-demand Docker only when requested, including macOS Linux companions.
+  Preserve KVM, GIC trapping, networking and user-supervision preparation.
+- [x] Independent CLI setup/upgrade with durable build checkpoints and disposable
+  cold validation. No maintenance RPC, runtime replacement or accepted-job drain.
+- [x] Atomic synced manifest publication with compare-and-swap parent checking;
+  durable launch pins under the same narrow lock used by clean. Running jobs and
+  retried LaunchIDs retain their selected generation. Candidate records cannot
+  change identity after registration. Failed validation leaves current unchanged.
+- [x] Explicit `clean --dry-run`, generation/reference/UID/runner protection, active
+  builder and recovery-probe protection, and cleanup of stopped orphan validators.
+  `clean --legacy` retires unreferenced legacy images only with the old controller
+  closed. Logs and active jobs are preserved. No automatic image garbage collection.
+- [x] Persistent compressed OCI blobs and partial transfers, per-digest locks,
+  HTTP Range resume, compressed and decoded digest verification, sparse assembly,
+  reused-byte and download progress reporting, `clean --downloads`.
+- [x] Durable intent/identity and no-replay delivery, restart adoption, idempotent
+  clone/companion cleanup, generation in hybrid logs/history, bounded cold startup
+  health allowances (120 seconds plain; 240 with Docker, plus failure grace).
+- [x] Server-owned reconciliation independent of reverse sessions, retries to five
+  minutes. Generation/base quarantine after repeated positive startup failures,
+  separate Docker quarantine, persisted cooldown and disposable no-lease probes.
+  No image rebuild or software resolution in server recovery.
+- [x] Authoritative dynamic capability withdrawal and matching admission fence;
+  empty catalog when nothing can run. Listing/logs remain available. Verified the
+  pinned reverse plugin observes catalog changes over the existing connection;
+  no disconnect/re-register is needed for this protocol.
+- [x] Documentation and cold qualification entrypoint replace warm-pool guidance.
+  Existing legacy reconciliation code remains for adopting accepted older work
+  and testing migration; new production admission never selects legacy templates.
+
+### Evidence and remaining qualification
+
+- [x] Live macOS 15/26 cold admissions, Linux plain/Docker/KVM admissions, distinct
+  identities, actual ordinary-user KVM VM creation, real c2j health, provider
+  restart adoption and duplicate-launch fencing. Fresh CLI Ubuntu build/publish
+  followed by normal admissions also passed. See
+  [recorded results](cold-lifecycle-qualification.md).
+- [x] Automated publication/pin/clean races, competing publishers, failed
+  publication/validation guards, active-builder protection, source ownership,
+  reverse discovery and reconciliation isolation, and download tests including
+  abrupt child-process death, malformed/ignored ranges and corruption.
+- [x] macOS Docker forwarding and ordinary-user daemon connectivity outside this
+  tool session: `vz-cold.aL8GN7` passed all six plain/Docker cold-admission cases,
+  c2j health, restart adoption and duplicate-launch checks. Full application
+  workloads remain part of the separate workload qualification below.
+- [ ] Qualify host-locked operation and restart after reboot/login. Cold boot
+  eliminates encrypted saved-state restoration; pre-login VZ availability and
+  sleep/power policy remain host concerns.
+- [ ] Full actual JobDB workload qualification during concurrent upgrade, and
+  disposable-host disk-full/network-loss/runner-crash tests at each stage.
+- [x] Known native permission failures fence the affected guest OS; host disk
+  exhaustion fences all bases in the generation. One disposable recovery probe
+  runs at a time per pool across image, capability and host faults. Unknown guest
+  failures are not promoted to host failures; host policy still must permit the
+  underlying operation before a probe can restore admissions.
+- [ ] Retire legacy compatibility code after the migration window, once no
+  accepted legacy records need adoption.
+
+Out of scope: cross-process builder resource scheduling, in-place image/job
+repair, automatic software upgrades, and age-based killing of responsive workers.
+An authoritative cancellation/lease contract is still needed to reap a responsive
+worker whose JobDB job is terminal. No protected candidates or excluded jobs were
+modified by this work.
+
+## Historical incident: 2026-11-21
+
+Restore the server pool before further feature work.
 
 ## Restore service
 

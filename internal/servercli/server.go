@@ -164,12 +164,8 @@ func runControlledServer(ctx context.Context, o serverOptions, open runtimeOpene
 	if err != nil {
 		return err
 	}
-	control, err := startMaintenanceControl(ctx, pool)
-	if err != nil {
-		return errors.Join(err, pool.close())
-	}
 	err = runPlugin(ctx, o, pool.lease)
-	return errors.Join(err, control.close(o.transport.shutdown))
+	return errors.Join(err, pool.close())
 }
 
 func runPlugin(ctx context.Context, o serverOptions, open runtimeOpener) error {

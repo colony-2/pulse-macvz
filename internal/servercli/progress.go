@@ -13,6 +13,7 @@ import (
 type progressRow struct{ section, name, phase, detail string }
 
 type preparationReporter struct {
+	basesOnly        bool
 	started, printed time.Time
 	signature        string
 	interactive      bool
@@ -31,6 +32,15 @@ func (p *preparationReporter) print(w io.Writer, c macvz.Config, r managedRuntim
 	rows, err := preparationRows(c, r, now)
 	if err != nil {
 		return err
+	}
+	if p.basesOnly {
+		filtered := rows[:0]
+		for _, row := range rows {
+			if row.section != "Slots" {
+				filtered = append(filtered, row)
+			}
+		}
+		rows = filtered
 	}
 	var signature strings.Builder
 	for _, row := range rows {
@@ -222,12 +232,17 @@ func transferDetail(s macvz.SourceProgress, now time.Time) string {
 		return "registry import failed"
 	case "verifying":
 		return fmt.Sprintf("downloaded %s / %s; verifying and publishing image", size(s.Current), size(s.Total))
+	case "extracting":
+		return fmt.Sprintf("available %s / %s (%s reused); extracting verified layer", size(s.Current), size(s.Total), size(s.Reused))
 	}
 	total := "unknown total"
 	if s.Total > 0 {
 		total = size(s.Total)
 	}
 	detail := fmt.Sprintf("downloading/importing %s / %s", size(s.Current), total)
+	if s.Reused > 0 {
+		detail += fmt.Sprintf("; %s reused", size(s.Reused))
+	}
 	if s.Total > 0 {
 		detail += fmt.Sprintf(" (%.1f%%)", min(100, 100*float64(s.Current)/float64(s.Total)))
 	}
@@ -235,10 +250,10 @@ func transferDetail(s macvz.SourceProgress, now time.Time) string {
 		return detail + "; no new transfer data for " + elapsed(now.Sub(s.Updated)) + "; ETA unavailable"
 	}
 	seconds := now.Sub(s.Started).Seconds()
-	if seconds < 1 || s.Current <= 0 {
+	if seconds < 1 || s.Current-s.Reused <= 0 {
 		return detail + "; estimating rate and ETA"
 	}
-	rate := float64(s.Current) / seconds
+	rate := float64(s.Current-s.Reused) / seconds
 	detail += fmt.Sprintf("; %s/s avg", size(int64(rate)))
 	if s.Total > s.Current {
 		detail += "; ETA ~" + elapsed(time.Duration(float64(s.Total-s.Current)/rate*float64(time.Second)))

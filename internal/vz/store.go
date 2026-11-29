@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/colony-2/pulse-macvz/internal/backend"
@@ -291,7 +292,7 @@ func (s *Store) cache(ctx context.Context, reference string) (string, error) {
 	}
 	defer os.RemoveAll(temp)
 	stage := filepath.Join(temp, "image")
-	if err = image.Pull(ctx, reference, stage); err != nil {
+	if err = image.PullCached(ctx, reference, stage, filepath.Join(s.Home, "downloads")); err != nil {
 		return "", err
 	}
 	c, err := readConfig(stage)
@@ -467,8 +468,87 @@ func (s *Store) Configure(ctx context.Context, name string, o local.MachineOptio
 	return atomicJSON(filepath.Join(dir, "config.json"), c)
 }
 func (s *Store) Delete(ctx context.Context, name string) error {
+	return s.delete(ctx, name, "")
+}
+
+type cleanIdentity struct {
+	Version    int             `json:"version"`
+	Scope      string          `json:"scope"`
+	Properties json.RawMessage `json:"properties,omitempty"`
+	Native     struct {
+		UID      string `json:"uid"`
+		Inode    uint64 `json:"inode"`
+		Reusable bool   `json:"reusable"`
+		Spec     struct {
+			Name  string `json:"name"`
+			Image string `json:"image"`
+		} `json:"spec"`
+	} `json:"native"`
+}
+
+func (s *Store) cleanIdentity(name string) (cleanIdentity, error) {
+	var m cleanIdentity
 	dir, err := s.path(name)
 	if err != nil {
+		return m, err
+	}
+	data, err := readRegular(filepath.Join(dir, "pulse.json"), 4<<20)
+	if err == nil {
+		err = json.Unmarshal(data, &m)
+	}
+	return m, err
+}
+
+// DeletePublished is used only under the generation catalog's clean lock.
+// Hold the old builder's runtime lock too: an interrupted validator must not
+// still have a delivery goroutine writing files while it is removed.
+func (s *Store) DeletePublished(ctx context.Context, name, uid string) error {
+	if uid == "" {
+		return errors.New("missing published image identity")
+	}
+	m, err := s.cleanIdentity(name)
+	if os.IsNotExist(err) {
+		dir, e := s.path(name)
+		if e != nil {
+			return e
+		}
+		if _, e = os.Lstat(dir); os.IsNotExist(e) {
+			return nil
+		}
+	}
+	if err != nil {
+		return err
+	}
+	if m.Native.UID != uid || !m.Native.Reusable || len(m.Scope) != 64 || !config.Name(m.Scope) {
+		return errors.New("clean refused image identity mismatch")
+	}
+	builderLock, err := lockFile(ctx, filepath.Join(s.Home, ".pulse", m.Scope, "lock"), false, false)
+	if err != nil {
+		return fmt.Errorf("clean requires inactive image builder: %w", err)
+	}
+	defer builderLock.Close()
+	child, err := s.cleanIdentity(name + "-verify")
+	if err == nil {
+		if child.Scope != m.Scope || child.Native.Spec.Image != name || child.Native.UID == "" || len(child.Properties) != 0 && string(child.Properties) != "null" {
+			return errors.New("clean refused unrelated validation VM")
+		}
+		if err := s.delete(ctx, name+"-verify", child.Native.UID, name, m.Scope); err != nil {
+			return err
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	return s.delete(ctx, name, uid)
+}
+
+func (s *Store) delete(ctx context.Context, name, uid string, validator ...string) error {
+	dir, err := s.path(name)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Lstat(dir); os.IsNotExist(err) {
+		return nil
+	} else if err != nil {
 		return err
 	}
 	lock, err := lockFile(ctx, filepath.Join(dir, "vz.lock"), false, false)
@@ -476,6 +556,35 @@ func (s *Store) Delete(ctx context.Context, name string) error {
 		return err
 	}
 	defer lock.Close()
+	if uid != "" {
+		data, err := readRegular(filepath.Join(dir, "pulse.json"), 4<<20)
+		if err != nil {
+			return err
+		}
+		var saved cleanIdentity
+		if err := json.Unmarshal(data, &saved); err != nil {
+			return err
+		}
+		valid := saved.Version == 1 && saved.Native.UID == uid && saved.Native.Spec.Name == name
+		if len(validator) == 2 {
+			valid = valid && saved.Scope == validator[1] && saved.Native.Spec.Image == validator[0] && name == validator[0]+"-verify" && (len(saved.Properties) == 0 || string(saved.Properties) == "null") && !saved.Native.Reusable
+		} else {
+			valid = valid && saved.Native.Reusable
+		}
+		if !valid {
+			return errors.New("clean refused image identity mismatch")
+		}
+
+		st, err := os.Lstat(dir)
+		if err != nil {
+			return err
+		}
+		sys, ok := st.Sys().(*syscall.Stat_t)
+		marker, err := readRegular(filepath.Join(dir, ".pulse-owner"), 256)
+		if err != nil || !ok || uint64(sys.Ino) != saved.Native.Inode || string(marker) != uid {
+			return errors.New("clean refused replaced image directory")
+		}
+	}
 	if held, err := lockHeld(filepath.Join(dir, "pulse.run.lock")); err != nil || held {
 		return errors.New("delete requires stopped runner")
 	}

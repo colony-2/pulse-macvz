@@ -286,3 +286,24 @@ func TestMaintenanceRepairRequiresCurrentMatchingUnusedImage(t *testing.T) {
 		})
 	}
 }
+
+func TestColdBuilderReturnsRegistryErrorInsteadOfPollingForever(t *testing.T) {
+	p, f := slotsFixture(t, 1)
+	p.Config.ImagesOnly = true
+	cold := p.Config.Bases[0]
+	cold.Name = "macos-new"
+	cold.Image = "example.test/new@sha256:" + strings.Repeat("b", 64)
+	p.Config.Bases = append(p.Config.Bases, cold)
+	p.Config.Slots = append(p.Config.Slots, config.SlotGroup{Name: "new", Base: cold.Name, Count: 1, CPU: 4, MemoryMiB: 8192})
+	cause := errors.New("registry manifest denied: HTTP 403")
+	b := &preparingBackend{fake: f, err: cause}
+	p.Backend = b
+	if err := p.Reconcile(t.Context()); !errors.Is(err, cause) || !strings.Contains(err.Error(), cold.Image) {
+		t.Fatal("builder hid registry error", err)
+	}
+	// The same failed import remains scoped for an existing serving legacy pool.
+	p.Config.ImagesOnly = false
+	if err := p.Reconcile(t.Context()); err != nil {
+		t.Fatal("serving pool stopped for unrelated import", err)
+	}
+}

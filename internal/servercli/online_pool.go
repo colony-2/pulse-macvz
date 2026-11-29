@@ -28,6 +28,8 @@ type onlineRuntime interface {
 // remains registered while maintenance swaps its underlying runtime. Its lock
 // fences in-flight RPCs before closing an old runtime; accepted VMs survive.
 type onlinePool struct {
+	cancel      context.CancelFunc
+	done        chan struct{}
 	mu          sync.RWMutex
 	runtime     onlineRuntime
 	options     serverOptions
@@ -48,11 +50,54 @@ func newOnlinePool(o serverOptions, open runtimeOpener) (*onlinePool, error) {
 		_ = r.Close()
 		return nil, errors.New("runtime does not support online maintenance")
 	}
+	ctx, cancel := context.WithCancel(context.Background())
+	p.cancel = cancel
+	p.done = make(chan struct{})
+	go p.reconcile(ctx)
 	return p, nil
+}
+
+func (p *onlinePool) reconcile(ctx context.Context) {
+	defer close(p.done)
+	p.mu.RLock()
+	delay := p.options.poll
+	p.mu.RUnlock()
+	if delay <= 0 {
+		delay = time.Second
+	}
+	for ctx.Err() == nil {
+		p.mu.RLock()
+		var err error
+		if !p.busy && p.runtime != nil {
+			err = p.runtime.ReconcileMaintenance(ctx)
+		}
+		poll, log := p.options.poll, p.options.log
+		p.mu.RUnlock()
+		if err != nil {
+			if log != nil && ctx.Err() == nil {
+				fmt.Fprintf(log, "Local reconciliation deferred: %s; retry in %s\n", statusText(err.Error()), delay)
+			}
+			delay = min(max(delay*2, time.Second), 5*time.Minute)
+		} else {
+			delay = poll
+			if delay <= 0 {
+				delay = time.Second
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+		}
+	}
 }
 
 func (p *onlinePool) lease(serverOptions) (runtimeProvider, error) { return &poolSession{pool: p}, nil }
 func (p *onlinePool) close() error {
+	if p.cancel != nil {
+		p.cancel()
+		<-p.done
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.runtime != nil {
@@ -173,6 +218,10 @@ func (s *poolSession) Check(ctx context.Context) error {
 	return p.runtime.Check(ctx)
 }
 func (s *poolSession) Run(ctx context.Context) error {
+	if s.pool.cancel != nil {
+		<-ctx.Done()
+		return ctx.Err()
+	}
 	for {
 		if err := ctx.Err(); err != nil {
 			return err

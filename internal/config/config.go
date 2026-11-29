@@ -134,6 +134,8 @@ type VZ struct {
 // Settings is implementation-only: the public Config has no transport mode.
 type Settings struct {
 	Config
+	OnDemand       bool // Published cold images; no automatic image or slot preparation.
+	ImagesOnly     bool // Independent CLI builder; never prepares slot VMs.
 	Kind           string
 	Endpoint       string
 	Worker         string

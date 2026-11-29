@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/colony-2/pulse-macvz/internal/config"
+	"github.com/colony-2/pulse-macvz/internal/generations"
 	"github.com/colony-2/pulse-macvz/internal/local"
 	engine "github.com/colony-2/pulse-macvz/internal/provider"
 	"github.com/colony-2/pulse-macvz/internal/vz"
@@ -51,6 +52,7 @@ func newInspectionCommand(name, short string, printReport func(io.Writer, poolSt
 }
 
 type poolStatus struct {
+	Generation string        `json:"generation,omitempty"`
 	ObservedAt time.Time     `json:"observed_at"`
 	Owner      string        `json:"owner"`
 	Home       string        `json:"home"`
@@ -61,6 +63,7 @@ type poolStatus struct {
 	Warnings   []string      `json:"warnings,omitempty"`
 }
 type slotStatus struct {
+	Source                 *statusVM          `json:"source,omitempty"`
 	ID                     string             `json:"id"`
 	Base                   string             `json:"base,omitempty"`
 	Configured             bool               `json:"configured"`
@@ -137,6 +140,17 @@ func readPoolStatus(ctx context.Context, o serverOptions) (poolStatus, error) {
 		"Read-only snapshot; persisted phases may lag the running controller. In-memory preparation/download progress is not available here.",
 		"Last recorded submission is the newest surviving job record, not a historical last-use time. Use launches for retained launch history; declined submissions are not included.",
 	}}
+	catalog := generations.New(o.vmHome, o.owner)
+	manifest, manifestErr := catalog.Current()
+	published := map[string]generations.Image{}
+	if manifestErr == nil {
+		out.Generation = manifest.ID
+		for _, img := range manifest.Images {
+			published[img.Name] = img
+		}
+	} else if !os.IsNotExist(manifestErr) {
+		out.Warnings = append(out.Warnings, "current image manifest is invalid; admissions unavailable")
+	}
 	slots := map[string]*slotStatus{}
 	getSlot := func(id string) *slotStatus {
 		if s := slots[id]; s != nil {
@@ -193,10 +207,15 @@ func readPoolStatus(ctx context.Context, o serverOptions) (poolStatus, error) {
 			out.Warnings = append(out.Warnings, fmt.Sprintf("%s: invalid metadata", name))
 			continue
 		}
-		if f.Scope != scope {
+		pub, isPublished := published[name]
+		if f.Scope != scope && !isPublished {
 			continue
 		}
-		if f.Version != 1 || f.Native.UID == "" || f.Native.Spec.Name != name || f.Properties.Version != 1 || f.Properties.Scope != scope {
+		if isPublished && f.Native.UID != pub.UID {
+			out.Warnings = append(out.Warnings, name+": published image identity mismatch")
+			continue
+		}
+		if f.Version != 1 || f.Native.UID == "" || f.Native.Spec.Name != name || f.Properties.Version != 1 || f.Properties.Scope != f.Scope {
 			out.Warnings = append(out.Warnings, fmt.Sprintf("%s: incomplete or mismatched identity metadata", name))
 			continue
 		}
@@ -211,6 +230,46 @@ func readPoolStatus(ctx context.Context, o serverOptions) (poolStatus, error) {
 			vm.Power = hw.State
 		} else {
 			out.Warnings = append(out.Warnings, fmt.Sprintf("%s: native state unavailable (VM may have changed during scan)", name))
+		}
+		if isPublished {
+			vm.Phase = "published"
+			out.Images = append(out.Images, imageStatus{Kind: "published base", VM: vm})
+			for key, img := range manifest.Images {
+				if img.Name == name && strings.HasPrefix(key, "base:") {
+					for _, slot := range slots {
+						if slot.Base == strings.TrimPrefix(key, "base:") {
+							slot.Source = vm
+							slot.State = "ready (cold clone)"
+							for _, base := range o.config.Bases {
+								if base.Name == slot.Base && img.Contract != o.config.BaseContract(base) {
+									slot.State = "image requires setup"
+								}
+							}
+							docker, e := catalog.Recovery(manifest.ID, slot.Base+":docker")
+							if e == nil && docker.Failures >= 3 {
+								out.Warnings = append(out.Warnings, fmt.Sprintf("%s Docker quarantined: %s; next probe %s", slot.Base, docker.Reason, docker.NextProbe.Format(time.RFC3339)))
+							}
+							recovery, e := catalog.Recovery(manifest.ID, slot.Base)
+							if e != nil || recovery.Failures >= 3 {
+								slot.State = "quarantined"
+							}
+							for _, key := range []string{"@host:all", "@host:" + img.OS} {
+								h, e := catalog.Recovery(manifest.ID, key)
+								if e == nil && h.Failures >= 3 {
+									slot.State = "host unavailable"
+								}
+							}
+							if vm.Power != "stopped" {
+								slot.State = "source unavailable"
+							}
+						}
+					}
+				}
+			}
+		}
+		if f.Scope != scope {
+			vms[name] = vm
+			continue
 		}
 		files[name] = f
 		vms[name] = vm
@@ -238,7 +297,7 @@ func readPoolStatus(ctx context.Context, o serverOptions) (poolStatus, error) {
 		f := files[name]
 		p := f.Properties
 		vm := vms[name]
-		if s := p.Slot; s != nil && s.Name == name && s.UID == vm.UID {
+		if s := p.Slot; manifest.ID == "" && s != nil && s.Name == name && s.UID == vm.UID {
 			copy := *vm
 			copy.Phase = s.Phase
 			row := getSlot(s.ID)
@@ -365,6 +424,9 @@ func statusTime(t time.Time) string {
 }
 func printPoolStatus(w io.Writer, r poolStatus) error {
 	fmt.Fprintf(w, "Pool owner=%s home=%s (observed %s)\n", statusText(r.Owner), statusText(r.Home), statusTime(r.ObservedAt))
+	if r.Generation != "" {
+		fmt.Fprintf(w, "Published generation: %s\n", statusText(r.Generation))
+	}
 	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(tw, "SLOT\tBASE\tSTATE\tLAST RECORDED SUBMISSION (UTC)\tC2J VERSION\tTENANT\tJOB ID\tLAUNCH ID")
 	for _, s := range r.Slots {
@@ -396,6 +458,9 @@ func printPoolStatus(w io.Writer, r poolStatus) error {
 
 func printPoolImages(w io.Writer, r poolStatus) error {
 	fmt.Fprintf(w, "Pool owner=%s home=%s (observed %s)\n", statusText(r.Owner), statusText(r.Home), statusTime(r.ObservedAt))
+	if r.Generation != "" {
+		fmt.Fprintf(w, "Published generation: %s\n", statusText(r.Generation))
+	}
 	seen := map[string]bool{}
 	printVM := func(role string, vm *statusVM) {
 		if vm == nil || seen[vm.Name] {
@@ -495,6 +560,9 @@ func vmC2J(vm *statusVM) string {
 // an older worker. Missing worker provenance must remain unknown.
 func slotC2J(s *slotStatus) string {
 	if len(s.Allocations) == 0 {
+		if s.Source != nil {
+			return vmC2J(s.Source)
+		}
 		return vmC2J(s.Template)
 	}
 	var versions []string

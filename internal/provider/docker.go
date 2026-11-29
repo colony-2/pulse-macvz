@@ -35,6 +35,10 @@ type dockerBackend interface {
 // PairRecord owns unused warm capacity as well as accepted allocations. No lease
 // is stored here: handoff travels over management SSH stdin, only to Primary.
 type PairRecord struct {
+	FailureRecorded                                bool
+	StartupFailure                                 string
+	Cold                                           bool
+	Generation                                     string
 	ID, SlotID, ConfigHash, Base, Profile, Phase   string
 	Primary, Engine                                backend.Spec
 	PrimaryUID, EngineUID, PrimaryHash, EngineHash string
@@ -270,11 +274,26 @@ func (p *Provider) pairEngineReady(ctx context.Context, pair *PairRecord) (bool,
 	return false, nil
 }
 func (p *Provider) configurePrimary(ctx context.Context, pair *PairRecord) error {
+	content, e := p.primaryConfiguration(pair)
+	if e != nil {
+		return e
+	}
+	_, e = p.Backend.(dockerBackend).Exec(ctx, pair.Primary.Name, pair.PrimaryUID, []byte(content))
+	if e == nil && p.base(pair.Base).OS == "linux" {
+		pair.LinuxNixVersion = linuxNixVersion
+		if slices.Contains(p.base(pair.Base).Capabilities, "kvm") {
+			pair.LinuxKVMVersion = linuxKVMVersion
+		}
+	}
+	return e
+}
+
+func (p *Provider) primaryConfiguration(pair *PairRecord) (string, error) {
 	b := p.base(pair.Base)
 	linux := b.OS == "linux"
 	script, e := p.asset("docker-primary.sh")
 	if e != nil {
-		return e
+		return "", e
 	}
 	mode := "docker"
 	if !pair.DockerRequested {
@@ -285,20 +304,13 @@ func (p *Provider) configurePrimary(ctx context.Context, pair *PairRecord) error
 		for _, name := range []string{"setup-nix-cache.sh", "setup-linux-nix.sh", "setup-linux-kvm.sh", "linux-kvm-network.py"} {
 			setup, err := p.asset(name)
 			if err != nil {
-				return err
+				return "", err
 			}
 			content += fileScript("/var/lib/pulse-docker/"+name, setup, true)
 		}
 	}
 	content += fileScript("/var/lib/pulse-docker/primary.sh", script, linux) + "sudo -n /bin/bash /var/lib/pulse-docker/primary.sh " + mode + "\n"
-	_, e = p.Backend.(dockerBackend).Exec(ctx, pair.Primary.Name, pair.PrimaryUID, []byte(content))
-	if e == nil && linux {
-		pair.LinuxNixVersion = linuxNixVersion
-		if slices.Contains(b.Capabilities, "kvm") {
-			pair.LinuxKVMVersion = linuxKVMVersion
-		}
-	}
-	return e
+	return content, nil
 }
 
 const linuxNixVersion = 1
@@ -530,6 +542,9 @@ func (p *Provider) reconcilePairs(ctx context.Context) error {
 	}
 	for _, id := range ids {
 		pair := p.Store.data.Pairs[id]
+		if pair.Cold {
+			continue
+		}
 		if pair.Phase == "gone" || pair.Phase == "quarantine" {
 			continue
 		}
@@ -541,7 +556,7 @@ func (p *Provider) reconcilePairs(ctx context.Context) error {
 		}
 		g := p.dockerGroup(pair.SlotID)
 		// Configuration changes drain unused warm capacity; never kill an active job.
-		if pair.LaunchID == "" && (g.Count == 0 || pair.ConfigHash != p.dockerHash(g) || releaseMacPosition && pair.Primary.OS == "darwin" || time.Since(pair.Created) > p.dockerReadyTimeout() && pair.Phase != "ready") {
+		if pair.LaunchID == "" && (p.Config.OnDemand || g.Count == 0 || pair.ConfigHash != p.dockerHash(g) || releaseMacPosition && pair.Primary.OS == "darwin" || time.Since(pair.Created) > p.dockerReadyTimeout() && pair.Phase != "ready") {
 			if pair.Primary.OS == "darwin" {
 				releaseMacPosition = false
 			}
@@ -739,7 +754,7 @@ func (p *Provider) reconcilePairs(ctx context.Context) error {
 			return combine("Docker handoff receipt", observationCause, "save Docker reconciliation result", saveErr)
 		}
 	}
-	if p.Config.Docker == nil {
+	if p.Config.Docker == nil || p.Config.OnDemand {
 		return nil
 	}
 	// Only Linux primaries warm automatically, with Docker stopped. macOS

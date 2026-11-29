@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -46,6 +47,26 @@ func (p *Provider) Images() ([]ImageStatus, error) {
 	}
 	if err := p.Store.refresh(); err != nil {
 		return nil, err
+	}
+	if p.Config.OnDemand {
+		m, err := p.Catalog.Current()
+		if os.IsNotExist(err) {
+			return []ImageStatus{}, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		out := []ImageStatus{}
+		for key, img := range m.Images {
+			base := strings.TrimPrefix(key, "base:")
+			companion := strings.HasPrefix(key, "engine:")
+			if companion {
+				base = ""
+			}
+			out = append(out, ImageStatus{Name: img.Name, LocalName: img.Name, UID: img.UID, Base: base, Companion: companion, Kind: "base", Phase: "ready", Worker: p.Config.Worker})
+		}
+		sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+		return out, nil
 	}
 	wanted := p.requiredBaseImages()
 	engines := p.engineBases()
@@ -390,7 +411,14 @@ func (p *Provider) reconcileImages(ctx context.Context) error {
 			}); ok {
 				ready, err := preparer.PrepareSource(ctx, base.Image)
 				if err != nil {
-					p.preparation("image:"+name, backendError("prepare registry source", err))
+					cause := backendError("prepare registry source "+base.Image, err)
+					p.preparation("image:"+name, cause)
+					// An independent builder cannot publish without this source.
+					// Return the actual error instead of retrying silently on
+					// every poll; the durable build/downloads resume on rerun.
+					if p.Config.ImagesOnly {
+						return cause
+					}
 					continue
 				}
 				if !ready {

@@ -38,15 +38,16 @@ type Observation struct {
 }
 
 type State struct {
-	Status          string     `json:"status"`
-	StartedAt       time.Time  `json:"monitor_started_at"`
-	CheckedAt       time.Time  `json:"checked_at"`
-	LastSuccess     *time.Time `json:"last_success,omitempty"`
-	FailingSince    *time.Time `json:"failing_since,omitempty"`
-	Failures        int        `json:"consecutive_failures"`
-	Reason          string     `json:"reason,omitempty"`
-	Snapshot        *Snapshot  `json:"last_snapshot,omitempty"`
-	ReapRequestedAt *time.Time `json:"reap_requested_at,omitempty"`
+	StartupGraceSeconds int64      `json:"startup_grace_seconds,omitempty"`
+	Status              string     `json:"status"`
+	StartedAt           time.Time  `json:"monitor_started_at"`
+	CheckedAt           time.Time  `json:"checked_at"`
+	LastSuccess         *time.Time `json:"last_success,omitempty"`
+	FailingSince        *time.Time `json:"failing_since,omitempty"`
+	Failures            int        `json:"consecutive_failures"`
+	Reason              string     `json:"reason,omitempty"`
+	Snapshot            *Snapshot  `json:"last_snapshot,omitempty"`
+	ReapRequestedAt     *time.Time `json:"reap_requested_at,omitempty"`
 }
 
 // Observe never counts time spent disconnected from monitoring as evidence of
@@ -80,7 +81,11 @@ func (s *State) Observe(now time.Time, o Observation, fresh bool) bool {
 		return false
 	}
 	s.Reason = o.Failure
-	if s.LastSuccess == nil && now.Sub(s.StartedAt) < StartupGrace {
+	grace := StartupGrace
+	if s.StartupGraceSeconds > 0 {
+		grace = time.Duration(min(s.StartupGraceSeconds, 300)) * time.Second
+	}
+	if s.LastSuccess == nil && now.Sub(s.StartedAt) < grace {
 		s.Status = "starting"
 		return false
 	}

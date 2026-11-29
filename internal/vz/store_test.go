@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -292,5 +293,117 @@ func TestConfigHashIgnoresStateButIncludesHardware(t *testing.T) {
 	data, _ := json.Marshal(c)
 	if !json.Valid(data) {
 		t.Fatal("invalid config")
+	}
+}
+
+func TestCleanPublishedChecksValidatorAndBuilder(t *testing.T) {
+	s, dir := fixture(t)
+	scope := strings.Repeat("a", 64)
+	if err := os.MkdirAll(filepath.Join(s.Home, ".pulse", scope), 0700); err != nil {
+		t.Fatal(err)
+	}
+	save := func(name, uid, parent string, reusable bool) {
+		path := filepath.Join(s.Home, "vms", name)
+		if err := os.MkdirAll(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+		st, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := cleanIdentity{Version: 1, Scope: scope}
+		m.Native.UID = uid
+		m.Native.Inode = uint64(st.Sys().(*syscall.Stat_t).Ino)
+		m.Native.Reusable = reusable
+		m.Native.Spec.Name = name
+		m.Native.Spec.Image = parent
+		if err := atomicJSON(filepath.Join(path, "pulse.json"), m); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(path, ".pulse-owner"), []byte(uid), 0600); err != nil {
+			t.Fatal(err)
+		}
+		c, _ := readConfig(dir)
+		if err := atomicJSON(filepath.Join(path, "config.json"), c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save("source", "source-uid", "", true)
+	save("source-verify", "validator-uid", "source", false)
+	lock, err := lockFile(t.Context(), filepath.Join(s.Home, ".pulse", scope, "lock"), false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeletePublished(t.Context(), "source", "source-uid"); err == nil {
+		t.Fatal("deleted active builder")
+	}
+	lock.Close()
+	run, err := lockFile(t.Context(), filepath.Join(s.Home, "vms", "source-verify", "pulse.run.lock"), false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeletePublished(t.Context(), "source", "source-uid"); err == nil {
+		t.Fatal("deleted running validator")
+	}
+	run.Close()
+	if err := s.DeletePublished(t.Context(), "source", "wrong"); err == nil {
+		t.Fatal("deleted replaced image")
+	}
+	if err := s.DeletePublished(t.Context(), "source", "source-uid"); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"source", "source-verify"} {
+		if _, err := os.Stat(filepath.Join(s.Home, "vms", name)); !os.IsNotExist(err) {
+			t.Fatal(name, err)
+		}
+	}
+}
+
+func TestCleanLegacyPreservesJobReferences(t *testing.T) {
+	s, dir := fixture(t)
+	scope := strings.Repeat("b", 64)
+	if err := os.MkdirAll(filepath.Join(s.Home, ".pulse", scope), 0700); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := os.Stat(dir)
+	m := cleanIdentity{Version: 1, Scope: scope}
+	m.Native.UID = "old-base"
+	m.Native.Reusable = true
+	m.Native.Inode = uint64(st.Sys().(*syscall.Stat_t).Ino)
+	m.Native.Spec.Name = "source"
+	m.Properties = json.RawMessage(`{"scope":"` + scope + `","image":{"phase":"ready"}}`)
+	if err := atomicJSON(filepath.Join(dir, "pulse.json"), m); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".pulse-owner"), []byte(m.Native.UID), 0600); err != nil {
+		t.Fatal(err)
+	}
+	jobDir := filepath.Join(s.Home, "vms", "accepted")
+	if err := os.MkdirAll(jobDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	job := cleanIdentity{Version: 1, Scope: scope}
+	job.Native.Spec.Image = "source"
+	if err := atomicJSON(filepath.Join(jobDir, "pulse.json"), job); err != nil {
+		t.Fatal(err)
+	}
+	results, err := s.CleanLegacy(t.Context(), scope, nil, false)
+	if err != nil || len(results) != 1 || results[0].Removed || !strings.Contains(results[0].Reason, "referenced by accepted") {
+		t.Fatal(results, err)
+	}
+	// Removing the fixture reference permits explicit cleanup of the old base.
+	if err := os.RemoveAll(jobDir); err != nil {
+		t.Fatal(err)
+	}
+	results, err = s.CleanLegacy(t.Context(), scope, nil, true)
+	if err != nil || len(results) != 1 || results[0].Reason != "unused legacy image" {
+		t.Fatal(results, err)
+	}
+	if _, err := os.Stat(dir); err != nil {
+		t.Fatal("dry run removed base", err)
+	}
+	results, err = s.CleanLegacy(t.Context(), scope, nil, false)
+	if err != nil || len(results) != 1 || !results[0].Removed {
+		t.Fatal(results, err)
 	}
 }

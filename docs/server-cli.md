@@ -40,8 +40,8 @@ selects the provider configuration, defaulting to `~/.pulse/vz/provider.json`.
 
 Use the same `--owner`, storage paths, and capacity settings as Pulse's runtime;
 embedding does not automatically read Pulse's own runtime configuration. The
-default owner remains `server`. Stop that pool's controller before running
-maintenance: the existing owner lock prevents concurrent management.
+default owner remains `server`. Image builds run independently of the controller;
+there is no requirement to stop or drain it.
 
 If the current executable is the VZ runner, keep `macvz.RunnerMain()` at the start
 of `main`, before Cobra or other application initialization, and build/sign the
@@ -77,15 +77,15 @@ Status reads the selected owner's VM metadata and native running/suspended state
 without opening a controller, contacting guests, reconciling, or saving settings.
 Use `--owner`, `--vm-home`, or `--config` to select a different pool. The table
 includes configured slots without VMs, idle allocations, assigned jobs, and
-prepared templates. Its c2j version column describes the assigned job VM, idle
-worker, or available template, including the short commit when known. Tenant,
+published cold bases. Its c2j version column describes the assigned job VM or
+currently published source, including the short commit when known. Tenant,
 job ID, and launch ID remain separate columns; JobDB instance remains available
 in JSON. The `images` command shows the detailed inventory, grouping slot VMs,
 base images, and other cached images/templates separately, with VM identities,
 creation times, and startup delivery information. Both commands' `--json` output
 retains the full structured snapshot for automation.
-`ready` means a suspended template is available to launch a job; `idle` means a
-running worker has no assigned job. `assigned` means a job is attached. Startup
+`ready (cold clone)` means a published source is available; no VM runs until
+admission. `idle` describes an unassigned legacy warm worker during migration. `assigned` means a job is attached. Startup
 delivery describes dispatch of the guest script, not progress of the job itself.
 
 Each VM detail includes its installed c2j version and seven-character commit.
@@ -202,178 +202,59 @@ installation step from an ordinary terminal; the server does not re-register on
 every startup. Allow macOS's Local Network prompt for Pulse Provider when it
 first connects. See [VZ signing and qualification](vz-testing.md).
 
-`setup` checks the backend, prepares missing images/templates/allocations, and
-saves settings after capacity is ready. It reuses prepared sources. When the same owner and VM home have a running
-`pulse-macvz server`, the command asks that server to perform maintenance and
-follows its progress. Otherwise it runs directly, without connecting to Pulse;
-collector credentials may be omitted until serving. In direct mode, pass
-collector/TLS flags to `setup` too if they should be saved. Downloads and guest
-preparation can take minutes on first use.
-
-For a partially prepared pool, run `setup` again with the same owner and options.
-It resumes missing work and reuses completed bases instead of draining jobs or
-discarding images. If the interrupted command had not saved its settings yet,
-repeat its configuration flags. `upgrade` is an intentional refresh: it first
-waits for accepted work to finish, checkpoints the configured ready bases, and
-then rebuilds the pool. Both `setup` and `upgrade` resume a pending checkpoint
-with the same configuration rather than restarting the upgrade. A terminal
-preparation failure restores the previous bases and warms capacity again; the
-command still exits with the original failure so the unsuccessful update is visible.
-
-In direct mode, Ctrl-C stops host reconciliation but does not cancel accepted jobs. A dispatched
-base installation runs in a guest service and can finish without the controller
-(launchd on macOS, systemd on Ubuntu). On the next `setup` or normal provider
-reconciliation, the provider checks worker and Docker companion base readiness,
-records it durably, and requests shutdown before publishing the base. macOS
-template receipts are recovered similarly, but the guest stays running until
-the provider saves its suspended snapshot. Template receipts must match the
-current guest boot and configured MAC address. These checks never replay a job
-launch or restart an uncertain preparation command. Explicit service failures
-are reported by setup instead of waiting indefinitely. Ubuntu package installs
-wait up to five minutes for unattended updates to release the dpkg lock.
-
-The provider checks completed builders even after their original
-preparation deadline; unfinished builders do not get a fresh timeout. With no
-controller running, a finished builder may remain powered on and occupy capacity.
-The normal provider uses the same recovery logic, so a separate `setup` is not
-required if that provider is restarted with the updated library and configuration.
-
-Deletion of a confirmed stopped VM may briefly wait for its local delivery
-worker to exit. Reconciliation cancels that delivery, retains the reservation,
-and retries cleanup without reconnecting the reverse session. Other cleanup
-continues. Cleanup errors identify the VM and, for job allocations, the launch.
-
-`status` reports an unconfirmed worker handoff as `handoff uncertain`. A running
-VM or retained assignment does not prove that its JobDB job is running. The
-current provider protocol has no cancellation operation or JobDB terminal-state
-feed; macvz does not infer cancellation from elapsed time, network failure, or
-missing controller contact. Recovering a cancelled job's orphan VM still requires
-verification of its exact job/launch/VM identity before stopping it.
-
-VZ registry imports run in the background before a VM is created. An import
-does not hold the VM lifecycle or reconciliation locks while downloading, so
-other guest preparation and ready allocations can continue. Closing the
-provider cancels pending imports; completed registry cache entries are reused
-on restart. Import failures are reported by reconciliation and can be retried.
-
-Setup prints the owner, VM home, shared concurrency limits, and every requested
-slot, grouped under **Base images** and **Slots**. By default (`--progress auto`),
-an interactive terminal refreshes changed lines in place as reconciliation polls.
-Redirecting stderr to a file or pipe automatically selects linear output, which
-prints changed rows on phase changes and roughly every ten seconds while polling,
-with a heartbeat when nothing has changed. No cursor controls are written to logs.
-Use `--progress linear` to select this mode in a terminal too:
+`setup` prepares missing/incompatible image generations; `upgrade` refreshes the
+installed tools even when the current generation is usable. Both run directly
+with the server up or down, save settings on success, and preserve accepted jobs.
+They do not inherit unsaved options from a running server. Use the same owner,
+VM home and configuration file. Collector credentials are unnecessary for builds.
 
 ```sh
-pulse-macvz setup --macos-base all --progress linear 2>&1 | tee setup.log
-```
-
-`--progress interactive` requests the in-place display when stderr is a capable
-terminal. Redirected output, `TERM=dumb`, and terminals too small to show the
-whole display fall back to linear output so every slot remains visible. Progress
-mode applies only to the current command and is not saved in provider configuration.
-
-The display shows base preparation, guest SSH/command stages, snapshot saving,
-and Docker allocation readiness. Registry imports show
-compressed bytes read versus the manifest's total, average throughput, and a
-rough transfer ETA. This is not the virtual disk size and the ETA excludes later
-guest installation and snapshot work. Unknown totals, stalled transfers, cache
-hits, and phases with no meaningful ETA are labeled explicitly.
-
-For local macOS base builders, a separate SSH observer reports the last guest
-observation, preparation log size, and observed restarts. Log size indicates
-activity, not download completion. After a lost preparation connection, the
-observer checks the guest's durable readiness marker, expected OS version, and
-installed tools before recording readiness and requesting shutdown. It never
-replays a job command. Three observed guest restarts before readiness cause setup
-to fail explicitly; the preparation deadline also remains anchored to VM creation
-across controller restarts. A failed base does not block reconciliation of other
-capacity.
-
-VZ cold boots of macOS images expose a minimal guest compatibility console. Some
-Cirrus images contain a Tart guest agent that signals `launchd` to reboot if
-that console is missing. This does not require the Tart executable or enable
-Tart RPC/clipboard services. The device choice is persisted with the VM;
-existing suspended templates retain their original device graph when restored.
-Linux uses cached virtio disk I/O with full synchronization, matching
-[Tart's workaround for Linux filesystem corruption](https://github.com/cirruslabs/tart/pull/675).
-
-On hosts supporting nested virtualization (macOS 15+ on M3 or later), VZ enables
-it for every Linux ARM VM and automatically advertises the `kvm` execution
-capability for Linux ARM bases. No extra flag or configured capability is needed.
-A launch may request `kvm`, or both `docker` and `kvm`; jobs without either
-requirement can still access KVM. macOS bases and unsupported hosts do not
-advertise `kvm`. It accelerates ARM guests, not x86 guests.
-
-The Linux kernel must expose `/dev/kvm`. Before admission, the provider verifies
-that `pulseworker` can open it and create a KVM VM without elevated privileges.
-Existing prepared bases are reused; unused Linux allocations created without
-this capability are recycled, while accepted jobs finish normally. Update both
-the provider library and any separately configured VZ runner, then run `setup`
-(online when the updated server is running). Containers launched by a job still need explicit device
-access, for example `docker run --device=/dev/kvm ...`.
-
-`upgrade` waits for accepted jobs to finish, retires this owner's allocations,
-checkpoints its configured ready bases, and prepares fresh capacity using the
-selected c2j version. Checkpointed bases are removed only after all configured
-capacity passes readiness checks. For example:
-
-```sh
-# The running server performs the upgrade; its collector connection stays up.
 pulse-macvz upgrade --c2j-version latest --timeout 2h
+pulse-macvz clean --dry-run
+pulse-macvz clean
+# Optional removal of inactive compressed download cache/partials:
+pulse-macvz clean --downloads --dry-run
+# One-time legacy template cleanup, with this owner’s server stopped:
+pulse-macvz clean --legacy --dry-run
 ```
 
-Online maintenance pauses new admissions while keeping accepted work, listing,
-and launch log retrieval available. Upgrade drains accepted work before replacing
-images; setup reuses ready images and prepares missing capacity. Rebuilding capacity
-still takes time, but the server process and collector connection stay up. A failed
-or timed-out operation leaves new admissions paused until successful maintenance.
-This admission fence survives server restart. To repair a failed online operation,
-start the server if necessary, then rerun setup/upgrade. Existing jobs are never
-cancelled by a maintenance timeout.
+A successful build atomically publishes `<vm-home>/images/<owner>/current.json`.
+The provider reads and pins it on each admission. It cold-boots a private clone
+with fresh guest identity; no per-slot suspended images or idle Linux allocations
+are created. Old jobs and their logs remain associated with their original
+generation. Publishing does not update a running server's capacity/auth flags.
 
-Ctrl-C in an online setup/upgrade only detaches the progress display. Repeat the
-same command to attach to the active operation; a different operation or different
-options are rejected while one is running. Collector disconnects do not cancel
-maintenance. If the server stops, the saved operation resumes when that server
-starts again, within the original timeout. Until then, direct CLI maintenance
-refuses to race the pending operation and tells you to restart the server.
+Ctrl-C stops the CLI's build observation. Guest installation may continue under
+launchd/systemd; repeat the same command/options to resume the durable candidate.
+The previous current manifest remains usable until full validation succeeds.
+Only one builder per owner is allowed; it does not hold the server's owner lock.
+Build/validation failures never pause server admissions. The server does not
+implicitly repair or finish interrupted image builds.
 
-Unspecified online options use the running server's configuration. Explicit pool
-options override it, and an explicit `--config` supplies that file's pool options.
-Success saves settings to the server's configuration file, even if the client has
-detached. Collector transport/authentication, state directory, and runner changes
-require a server restart. Use the same `--owner` and `--vm-home` to address the pool.
+Progress lists bases, transfers, guest preparation and cold-clone validation.
+Interactive terminals update changed lines; redirected output and `--progress
+linear` produce ordinary log lines. Transfers report reused bytes, downloaded
+bytes/total, throughput and rough download ETA. Installation and validation do not
+have a reliable ETA. Partial downloads survive process death; completed and
+resumed layers are verified before extraction.
 
-The server binds an authenticated loopback-only HTTP control endpoint. Its random
-credential, endpoint, operation journal, and ownership lock are private to the
-current user under `<vm-home>/.control/<owner-scope>/`. No public provider API,
-collector credential, or additional exposed network listener is required. The
-ownership lock remains held while maintenance replaces its internal runtime.
-An old server without this control endpoint must be restarted with the updated
-executable once to gain online maintenance. Library consumers embedding only a
-`Runtime` still use direct maintenance; the control service belongs to the CLI server.
+Local cleanup and health monitoring continue across collector reconnects.
+Repeated startup failures withdraw the affected base from capabilities while a
+bounded recovery probe retries after cooldown. Occupied capacity alone does not
+withdraw a base. `status`, `images`, `launches`, `logs` and health inspection remain
+available. A running VM is not proof of a live JobDB job; terminal-job cancellation
+still requires an authoritative lease/controller signal.
 
-Without a running server, maintenance uses the normal ownership lock. Cancellation
-leaves partial preparation and previous bases intact for the next invocation. Disk/identity errors fail
-closed and retain the checkpoint. `upgrade` refreshes guest images/tools, not the host executable:
-install a newer signed app bundle separately, then run it. No background service
-is installed by these commands.
+On hosts supporting nested virtualization, Linux ARM bases advertise `kvm` and
+prepare ordinary-user KVM/networking access. Docker starts only when requested;
+macOS uses its own Linux companion. Existing accepted jobs are never repaired in
+place. Upgrade images to change their installed tools, and restart the provider
+to change host code. No background service is installed by setup or upgrade.
 
-Setup and upgrade replace failed **unused** builders at most twice per VM name.
-The budget survives controller restarts. Each replacement gets a new VM identity;
-uncertain guest commands are never replayed in place. Accepted jobs, ready
-sources and quarantined identities are excluded. Exhausted failures are reported
-after independent preparation finishes, within the command's overall timeout.
-A successful setup clears retry budgets. A new upgrade resets them after retiring
-the old builders; resuming preparation does not. Rollback grants a fresh budget for
-preparing templates from the restored bases. Private failure metadata remains in
-`~/.pulse/vz/.pulse/<owner-scope>/preparation-retries/`.
-
-The upgrade journal and previous disks live beside that directory as
-`image-upgrade.json` and `previous-images/`. They are private recovery state,
-not additional running VMs. Do not remove them during an interrupted upgrade.
-The checkpoint preserves bases; templates are recreated as needed after draining.
+See [immutable image lifecycle](image-lifecycle.md) for publication, retention,
+download recovery and migration details. Legacy maintenance journals/templates
+are retained as historical state; the server no longer executes that maintenance
+protocol or selects suspended sources for new jobs.
 
 All commands read `~/.pulse/vz/provider.json`, or `--config/-f PATH`. When the
 default file does not exist, `~/.pulse/provider.json` is used with a stderr
@@ -472,17 +353,17 @@ all sources. This does not change admission results or start log readers.
 Reverse mode keeps reconnecting until SIGINT/SIGTERM or cancellation of the host
 context. There is no attempt or elapsed-time limit. It retries socket loss,
 graceful collector shutdown/restart, authentication/protocol rejection,
-initialization errors, and reconciliation failures. Credential files are reloaded
+session initialization errors. Credential files are reloaded
 on each attempt, so replacing a key or certificate can recover a running server.
 Invalid command-line/configuration options still fail validation before serving.
 
-Guest-delivery health failures (including an uncertain preparation command) do
-not terminate the reconciliation loop or the reverse session. Reconciliation
-continues observing preparation and cleaning up finished VMs. Delivery health
-remains visible and still gates new admissions; it does not authorize replaying
-an uncertain command. Actual recovery or reconciliation errors still trigger
-the reconnect policy above. A failed base requires `setup` to repair it with the
-provider stopped; reconnecting alone does not rebuild that base.
+Local reconciliation and guest delivery errors do not terminate the reverse
+session. Reconciliation has its own process-owned lifetime and backoff; accepted
+jobs, listing and logs remain available. Repeated startup failures fence the
+specific image/capability, while known native host failures fence the affected OS
+or host storage. Disposable probes restore support after real readiness. An
+uncertain command is never replayed. `setup`/`upgrade` can independently publish
+replacement images while the provider continues serving.
 
 Backoff uses [`cenkalti/backoff`](https://github.com/cenkalti/backoff), starting at
 one second and doubling with 20% jitter. The actual wait is capped at **five
@@ -496,10 +377,10 @@ Old saved configurations that include this flag and the former default `30s`
 cap adopt the new five-minute default. An explicit `--reconnect-max-delay` or a
 different saved cap is retained. Setup/upgrade saves the migrated settings.
 
-Reconnect never resends a submission. The old runtime must finish cleanup before
-a replacement opens. If cleanup stalls or reports failure, the server stays
-alive and reports the blocked cleanup at the same backoff intervals; it does not
-accumulate runtimes or compete for ownership of the existing VMs.
+Reconnect never resends a submission or replaces the owning runtime. Local
+cleanup and health monitoring continue during collector outages. Reconciliation
+errors use a separate backoff capped at five minutes and cannot reset the reverse
+connection's retry state.
 
 ## Capacity
 
@@ -583,18 +464,18 @@ VZ data and ownership identities are unchanged. Relative paths and `~/` are
 resolved before serving. Never run two controllers for the same home/owner scope.
 
 
-Provider construction and `Check` occur after SDK authentication. Reconciliation
-prepares missing images and maintains allocations in the SDK session lifetime.
-A reconciliation failure ends that session; outbound mode cleans up and retries,
-while inbound mode reports the failure to its process supervisor. RPCs do
-not own accepted VM jobs. Session loss or SIGINT/SIGTERM cancels maintenance and
-closes the runtime, preserving accepted jobs for recovery after restart. Inbound
-process transport cleanup is managed by the SDK and the dedicated CLI process.
+The server constructs one owning runtime for its process lifetime. SDK sessions
+borrow it after authentication; losing a session does not close it. Reconciliation
+observes launches and retries cleanup independently of those sessions. It never
+builds images. SIGINT/SIGTERM closes monitoring and the runtime while preserving
+accepted VMs for adoption on restart. Inbound process transport cleanup remains
+managed by the SDK and the dedicated CLI process.
 
 `--rpc-concurrency` defaults to 4, `--max-message-bytes` to 16 MiB,
 `--startup-timeout` to 30 seconds, and `--shutdown-timeout` to 5 seconds.
 `--poll-interval` defaults to 2 seconds and `--bootstrap-timeout` to 45 minutes.
-Image preparation happens in reconciliation, not inside the startup handshake.
+Image preparation happens only in the independent setup/upgrade builder, outside
+the startup handshake.
 Status/error output uses stderr; inbound stdout is reserved for the SDK handshake.
 
 For sandbox permissions and VM/endpoint diagnostics, use [VZ testing](vz-testing.md).

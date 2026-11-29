@@ -20,10 +20,12 @@ cleanup reason after the VM has been deleted.
 | Probe | `GET http://<guest-ip>:8080/health` |
 | Heartbeat interval | 5 seconds |
 | Timeout per probe, including IP discovery | 3 seconds |
-| Initial startup allowance | 60 seconds |
+| Initial startup allowance | Cold plain: 120 seconds; cold Docker: 240 seconds; legacy: 60 seconds |
 | Continuous failure required after the allowance or a successful probe | 30 seconds, with at least three failures |
 
-A worker that never answers has approximately 90 seconds before a stop decision.
+A cold worker that never answers has approximately 150 seconds (plain) or
+270 seconds (Docker) before a stop decision. These are failure bounds; measured
+normal cold starts reached health in roughly 10–26 seconds.
 A previously healthy worker normally gets stopped about 30–40 seconds after its
 endpoint becomes unavailable. Scheduling and controller lock contention can add
 delay. Short outages reset on the next successful probe. Unsupported images,
@@ -33,7 +35,7 @@ failed heartbeats. Unknown submission outcomes are not automatically reaped.
 Before stopping, the provider verifies the VM's immutable UID and specification
 against the launch record, and persists a cleanup intent. Existing reclamation
 then stops/deletes the primary and its Docker companion, releases the slot, and
-replenishes configured capacity. The reason and last observation are retained in
+makes the logical slot available for the next cold clone. The reason and last observation are retained in
 launch history. No launch is replayed.
 
 The health decision survives provider restarts. A restart or a gap in monitoring
@@ -64,9 +66,9 @@ a c2j revision containing the endpoint, for example:
 
 ```sh
 make install
-# Stop the owner scope's provider before management; upgrade drains accepted work.
+# Build and publish while the provider continues serving.
 pulse-macvz upgrade --c2j-version main
-# Restart the separately supervised provider with its usual server options.
+# Restart the provider only if its host executable changed.
 pulse-macvz launches health LAUNCH_ID
 ```
 

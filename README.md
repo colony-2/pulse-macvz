@@ -15,12 +15,11 @@ pulse-macvz server --collector pulse.example.com:8443 \
 
 `make install` builds, signs, and installs `pulse-macvz` in Go's normal binary
 directory. On macOS it points to the executable inside `PulseProvider.app`,
-preserving the established signing identity. `upgrade` drains and refreshes
-prepared images. `setup` and `upgrade` automatically delegate to a running
-`pulse-macvz server` for the same owner and VM home. The server and its collector
-connection stay up; new admissions pause while maintenance runs. Ctrl-C detaches
-from progress without cancelling the server-owned operation. Without a server,
-these commands run directly.
+preserving the established signing identity. `setup` and `upgrade` independently
+build and validate immutable image generations, then atomically publish them.
+The server uses the new generation on its next admission; accepted jobs continue
+on their original clones. Neither command drains or restarts the provider.
+Repeat the same command after interruption to resume its candidate.
 See [CLI configuration and embedding](docs/server-cli.md).
 
 VMs live in `~/.pulse/vz`. Configuration defaults to
@@ -46,8 +45,9 @@ The host executable needs the virtualization entitlement and stable signing.
 Alternatively, supply a separate signed executable in `VZConfig.Runner`.
 The library implements `pulse-provider-api`; Pulse owns scheduling and leases.
 Constructors validate configuration and lock the owner scope without creating VMs.
-`Run` or `Reconcile` prepares capacity. `GetCapabilities` advertises the configured
-catalog independently of readiness; `Slots` and `Images` report progress.
+Run setup once with the same owner/home before serving. `Run` or `Reconcile`
+maintains launches and cleanup; it never installs images. `GetCapabilities`
+advertises published, healthy bases; `Slots` and `Images` report availability.
 
 Public Cobra constructors share the standalone flags and functionality:
 
@@ -71,7 +71,7 @@ the image. This is starting free space, not a reservation against subsequent job
 writes. Clones share unchanged host blocks; 80 GiB is not allocated per worker.
 Preparation checks APFS's actual resize limits after partition-map repair and
 skips growth when the container is already at its maximum size.
-After installing this version, `setup` prepares new bases and suspended templates
+After installing this version, `setup` prepares a new immutable generation
 for this storage policy. Existing accepted jobs finish on their original disks;
 their space does not increase in place. `upgrade` also refreshes installed tools.
 
@@ -88,17 +88,16 @@ cfg.VMCounts = macvz.VMCounts{
 // nil means default. ResolveConfig(cfg) returns the effective configuration.
 ```
 
-These counts include warming/idle job VMs and unresolved launch reservations,
+These counts include accepted job VMs and unresolved launch reservations,
 but **exclude Docker companions and image builders**. A macOS Docker job counts
 as one macOS job and one total job, regardless of its Linux companion. A separate
 physical limit counts every running/pending macOS VM, including builders and
 foreign VMs on the worker, and never admits a third macOS instance. Suspended and
 stopped source images do not count. Preparation waits for a free macOS position.
 
-Lower limits let active jobs finish and retire unused warm capacity. With a
-shared total smaller than the OS limits, a request can reclaim an idle worker
-of another OS; Pulse retries while the requested pool warms. There is no lease
-queue. Busy or warming slots return `no_capacity`.
+Lower limits let active jobs finish. Unoccupied logical slots consume no VM
+resources. Busy slots return `no_capacity`; there is no queued lease or warm-pool
+replenishment.
 
 Counts do not automatically scale to host resources. Six default job VMs use
 24 vCPUs / 48 GiB before host overhead; two macOS Docker companions add another
@@ -126,7 +125,7 @@ positions, or one job can run on each version.
 | `macos-26-arm64` | Tahoe 26.6.2 | First |
 | `macos-15-arm64` | Sequoia 15.7.7 | Second |
 
-`GetCapabilities` advertises all configured bases in order, independent of current capacity. Selectors such as `macos-26*` or `macos-*arm64` match concrete names; `*` matches any sequence, other characters are literal, and matching is case-sensitive. All requested capabilities must match. Admission chooses the first configured base with an available slot. With omitted slots, adding a base automatically creates its group; the two-macOS limit applies across all versions.
+`GetCapabilities` advertises configured, published, healthy bases in order, independent of occupied capacity. Selectors such as `macos-26*` or `macos-*arm64` match concrete names; `*` matches any sequence, other characters are literal, and matching is case-sensitive. All requested capabilities must match. Admission chooses the first configured base with an available slot. With omitted slots, adding a base automatically creates its group; the two-macOS limit applies across all versions.
 
 
 Only ARM64 guests are supported. The provider pulls compatible OCI VM images
@@ -140,14 +139,15 @@ refresh existing ones. Preparation installs c2j and tools using Nix in the guest
 
 ## Execution and recovery
 
-macOS slots use suspended prepared templates; Linux uses cold clones.
+macOS and Linux launches cold-boot fresh clones of the published generation.
 `Close` leaves VMs intact. Restarting with the same VZ home and owner recovers
 private `pulse.json` properties beside each VM. No native start is replayed.
 The provider sends the opaque lease through stdin to c2j, which retrieves secrets.
 
-`Drain` retires capacity after accepted jobs finish; `PurgeImages` removes only
-known prepared sources once the pool has drained. UID and ownership checks
-protect unrelated VMs. Shared host volumes remain unsupported.
+`Drain` stops new admissions while accepted jobs finish. Use `clean --dry-run`,
+then `clean`, to remove unused generations while preserving current images,
+active launches and logs. UID and ownership checks protect unrelated VMs.
+See [image lifecycle](docs/image-lifecycle.md). Shared host volumes remain unsupported.
 
 Default slots support Docker when a launch requests `docker`. Linux starts its
 own daemon on demand; macOS uses a private Linux companion and the signed Go
