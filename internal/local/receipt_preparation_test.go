@@ -59,6 +59,9 @@ func TestPreparationReceiptRecoveryNeverReplaysStartup(t *testing.T) {
 					if name != spec.Name || uid != r.UID {
 						t.Fatal("wrong VM")
 					}
+					if kind == "template" && string(script) == "sudo -n tail -c 16384 /var/log/pulse-tart-template.log\n" || kind == "companion" && string(script) == "set -o pipefail\nsudo -n journalctl -u pulse-docker-image --no-pager -o cat -n 100 | tail -c 16384\n" {
+						return []byte("error: fixture service failed\n"), nil
+					}
 					if string(script) == "expected='26.1'\n"+observe+observeImageVersion {
 						observations++
 						data := "PULSE_BASE_OBSERVATION 00000000-0000-0000-0000-000000000001 " + state + " 12\n"

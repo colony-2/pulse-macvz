@@ -12,6 +12,7 @@ import (
 	"github.com/colony-2/pulse-macvz/internal/backend"
 	"github.com/colony-2/pulse-macvz/internal/config"
 	"github.com/colony-2/pulse-macvz/internal/generations"
+	"github.com/colony-2/pulse-macvz/internal/local"
 	engine "github.com/colony-2/pulse-macvz/internal/provider"
 )
 
@@ -133,6 +134,24 @@ func (r *Runtime) validatePreparedSource(ctx context.Context, key string, img ge
 	spec.StartupScript = backend.Script{Content: engine.ColdValidationScript(base, strings.HasPrefix(key, "engine:"))}
 	report("booting or observing disposable cold clone")
 	v, err := r.p.Backend.Get(ctx, spec.Name)
+	if err == nil {
+		if v.Image != img.Name || v.Name != spec.Name {
+			return errors.New("validation VM identity mismatch")
+		}
+		if v.Stopped() {
+			ev, e := events.Events(ctx, v.Name)
+			if e != nil {
+				return e
+			}
+			if passed, _ := engine.ColdValidationReceipt(ev); !passed {
+				report("replacing stopped validator without a successful receipt")
+				if e := r.deleteValidation(ctx, v.Name); e != nil {
+					return e
+				}
+				err = &backend.Error{Code: 404}
+			}
+		}
+	}
 	if backend.IsStatus(err, 404) {
 		v, err = r.p.Backend.Create(ctx, spec)
 	}
@@ -145,6 +164,7 @@ func (r *Runtime) validatePreparedSource(ctx context.Context, key string, img ge
 	started := time.Now()
 	var lastEvents []backend.Event
 	var power string
+	var delivery *local.DeliveryObservation
 	diagnostic := filepath.Join(r.p.Config.Endpoint, "images", "validation", v.UID+".json")
 	defer func() {
 		cleanup, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -161,7 +181,8 @@ func (r *Runtime) validatePreparedSource(ctx context.Context, key string, img ge
 			Image, VM, UID, Result, Power string
 			Elapsed                       time.Duration
 			Events                        []backend.Event
-		}{key, v.Name, v.UID, detail, power, time.Since(started), lastEvents}
+			Delivery                      *local.DeliveryObservation `json:",omitempty"`
+		}{key, v.Name, v.UID, detail, power, time.Since(started), lastEvents, delivery}
 		result = errors.Join(result, generations.Write(diagnostic, evidence))
 		if result != nil {
 			result = fmt.Errorf("%w; validation diagnostics: %s", result, diagnostic)
@@ -187,6 +208,22 @@ func (r *Runtime) validatePreparedSource(ctx context.Context, key string, img ge
 			return errors.New("validation VM replaced")
 		}
 		power = observed.PowerState
+		if observer, ok := r.p.Backend.(interface {
+			DeliveryObservations(context.Context) ([]local.DeliveryObservation, error)
+		}); ok {
+			observations, e := observer.DeliveryObservations(ctx)
+			if e != nil {
+				return e
+			}
+			for _, d := range observations {
+				if d.Name == v.Name && d.UID == v.UID {
+					delivery = &d
+				}
+			}
+			if delivery != nil && delivery.Expired && !delivery.ExecutionPossible && !finished {
+				return fmt.Errorf("validation script was not delivered: stage=%s cause=%s attempts=%d", delivery.Stage, delivery.Cause, delivery.Attempts)
+			}
+		}
 		if finished && !observed.Stopped() && !stopping {
 			// This clone is disposable and has finished its checks. It is never a
 			// published source or accepted job. Guest shutdown is best-effort; do not
@@ -203,13 +240,17 @@ func (r *Runtime) validatePreparedSource(ctx context.Context, key string, img ge
 				return err
 			}
 			if !passed {
-				return errors.New("cold guest checks failed or did not finish successfully")
+				return engine.ColdValidationFailure(ev)
 			}
 			report(fmt.Sprintf("passed; clone removed (elapsed %s)", time.Since(started).Round(time.Second)))
 			return nil
 		}
 		if time.Since(lastReport) >= 15*time.Second {
-			report(fmt.Sprintf("VM %s; waiting for completed guest checks (elapsed %s)", power, time.Since(started).Round(time.Second)))
+			detail := "waiting for completed guest checks"
+			if delivery != nil && !delivery.ExecutionPossible {
+				detail = fmt.Sprintf("delivering validation script: stage=%s cause=%s attempts=%d", delivery.Stage, delivery.Cause, delivery.Attempts)
+			}
+			report(fmt.Sprintf("VM %s; %s (elapsed %s)", power, detail, time.Since(started).Round(time.Second)))
 			lastReport = time.Now()
 		}
 		select {

@@ -28,7 +28,7 @@ type buildCheckpoint struct {
 	Created                       time.Time
 }
 
-func publishImages(parent context.Context, o serverOptions, upgrade bool) error {
+func publishImages(parent context.Context, o serverOptions, upgrade bool) (result error) {
 	ctx, cancel := context.WithTimeout(parent, o.managementTimeout)
 	defer cancel()
 	catalog := generations.New(o.vmHome, o.owner)
@@ -102,6 +102,15 @@ func publishImages(parent context.Context, o serverOptions, upgrade bool) error 
 		return err
 	}
 	defer r.Close()
+	published := false
+	defer func() {
+		if result != nil && !published {
+			// Collect even after cancellation, before closing the owning runtime.
+			call, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			reportPreparationFailure(call, o, r, build.ID, current.ID, result)
+		}
+	}()
 	fmt.Fprintf(o.log, "Preparing image generation %s; current generation %s continues serving\n", build.ID, build.Parent)
 	reporter := newPreparationReporter(o.log, o.progressMode)
 	reporter.basesOnly = true
@@ -153,6 +162,7 @@ func publishImages(parent context.Context, o serverOptions, upgrade bool) error 
 	if err := catalog.Publish(ctx, manifest); err != nil {
 		return err
 	}
+	published = true
 	if err := os.Remove(path); err != nil {
 		return err
 	}

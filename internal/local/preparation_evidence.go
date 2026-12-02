@@ -19,7 +19,7 @@ func (b *Client) archivePreparationLogs(name, uid string) error {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
-	for _, suffix := range []string{"events", "run.log", "exit"} {
+	for _, suffix := range []string{"events", "run.log", "exit", "preparation.log"} {
 		f, err := os.OpenFile(b.artifact(name, suffix), os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 		if os.IsNotExist(err) {
 			continue

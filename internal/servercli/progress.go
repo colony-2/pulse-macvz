@@ -180,7 +180,7 @@ func vmStage(phase string, v macvz.VMProgress) (detail string) {
 			detail = fmt.Sprintf("replacement %d/2; %s", v.RetryAttempt, detail)
 		}
 	}()
-	if phase == "ready" || phase == "failed" || phase == "quarantine" {
+	if phase == "ready" {
 		return phase
 	}
 	if phase == "suspending" {
@@ -214,6 +214,9 @@ func vmStage(phase string, v macvz.VMProgress) (detail string) {
 	}
 	if v.Reboots > 0 {
 		stage += fmt.Sprintf("; guest restarts observed: %d", v.Reboots)
+	}
+	if (phase == "failed" || phase == "quarantine") && stage != phase {
+		stage = phase + "; " + stage
 	}
 	return stage
 }

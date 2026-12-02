@@ -247,6 +247,7 @@ func (b *Client) monitorBase(name string, r *record, s *basePreparation, version
 		failed := s.err != nil
 		b.mu.Unlock()
 		if failed {
+			b.capturePreparationLog(name, r, s, exec)
 			return
 		}
 		if !time.Now().Before(deadline) {
@@ -265,6 +266,41 @@ func (b *Client) monitorBase(name string, r *record, s *basePreparation, version
 		s.err = errors.New("base preparation deadline expired before readiness was observed")
 	}
 	b.mu.Unlock()
+	if ctx.Err() == nil {
+		b.capturePreparationLog(name, r, s, exec)
+	}
+}
+
+// Capture before the failed builder is retired. The retry path joins this
+// observer, so bounded read-only evidence collection survives its cancellation.
+func (b *Client) capturePreparationLog(name string, r *record, s *basePreparation, exec func(context.Context, string, string, []byte) ([]byte, error)) {
+	command := "sudo -n tail -c 16384 /var/log/pulse-tart-base.log\n"
+	if r.Spec.OS == "linux" {
+		command = "sudo -n tail -c 16384 /var/log/pulse-tart-build.log\n"
+	}
+	if s.kind == "template" {
+		command = "sudo -n tail -c 16384 /var/log/pulse-tart-template.log\n"
+	}
+	if s.kind == "companion" {
+		command = "set -o pipefail\nsudo -n journalctl -u pulse-docker-image --no-pager -o cat -n 100 | tail -c 16384\n"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	data, err := exec(ctx, name, s.uid, []byte(command))
+	if len(data) > 16384 {
+		data = data[len(data)-16384:]
+	}
+	if err != nil {
+		data = append(data, []byte("\n[guest service log collection failed: "+deliveryCause(err)+"]\n")...)
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed || b.records[name] != r || r.UID != s.uid {
+		return
+	}
+	if err := atomicPrivateFile(b.artifact(name, "preparation.log"), data); err != nil {
+		s.err = errors.Join(s.err, fmt.Errorf("save guest preparation diagnostics: %w", err))
+	}
 }
 
 // Caller holds b.mu and has validated the current record and guest observation.

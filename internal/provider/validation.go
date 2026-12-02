@@ -1,12 +1,13 @@
 package provider
 
 import (
+	"errors"
 	"fmt"
-	"github.com/colony-2/pulse-macvz/internal/backend"
 	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/colony-2/pulse-macvz/internal/backend"
 	"github.com/colony-2/pulse-macvz/internal/config"
 )
 
@@ -21,6 +22,7 @@ func ColdValidationScript(base config.Base, companion bool) string {
 			checks += fmt.Sprintf("test \"$(sw_vers -productVersion)\" = %s\n", shell(base.OSVersion))
 		}
 		checks += "/opt/pulse-tart/bin/c2j version\n/opt/pulse-tart/bin/pulse-tart-guest version\n"
+		checks += coldHealthCapabilityCheck("/opt/pulse-tart/bin/c2j")
 		if slices.Contains(base.Capabilities, "docker") {
 			checks += "/opt/pulse-tart/bin/docker --version\n"
 		}
@@ -31,6 +33,25 @@ func ColdValidationScript(base config.Base, companion bool) string {
 		}
 	}
 	return "exec /bin/bash <<'PULSE_VALIDATE'\nset -eu\ntrap 'code=$?; trap - EXIT; echo PULSE_VALIDATION_EXIT=$code; sleep 3; sudo -n shutdown -h now; exit $code' EXIT\n" + checks + "echo PULSE_COLD_IMAGE_VALIDATED\nsync\nPULSE_VALIDATE\n"
+}
+
+// Check the executable rather than a version label: latest releases may predate
+// the health endpoint required by cold-image publication and launch monitoring.
+func coldHealthCapabilityCheck(command string) string {
+	return "pulse_c2j_help=$(" + shell(command) + " run with-lease --help 2>&1) || pulse_c2j_help=''\n" +
+		"case \"$pulse_c2j_help\" in\n *--health-port*) ;;\n *) echo PULSE_VALIDATION_UNSUPPORTED_C2J_HEALTH; echo 'c2j lacks --health-port; rerun setup with --c2j-version main or a health-capable release'; exit 64 ;;\nesac\n"
+}
+
+func ColdValidationFailure(events []backend.Event) error {
+	for _, e := range events {
+		for _, line := range strings.Split(e.Payload+"\n"+e.Message, "\n") {
+			switch strings.TrimSpace(line) {
+			case "PULSE_VALIDATION_UNSUPPORTED_C2J_HEALTH", "Error: unknown flag: --health-port":
+				return errors.New("prepared c2j lacks --health-port, required for worker health monitoring; rerun setup with --c2j-version main or a health-capable release (latest means latest release, not main)")
+			}
+		}
+	}
+	return errors.New("cold guest checks failed or did not finish successfully")
 }
 
 const healthValidation = `import http.server,json,os,pwd,signal,subprocess,threading,time,urllib.request,tempfile

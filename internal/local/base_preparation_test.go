@@ -102,7 +102,7 @@ func TestExpiredBaseRecoveryObservesBeforeTimeoutWithoutReplayingPreparation(t *
 			b = reopenProperties(t, b, m, "")
 			r = b.records[spec.Name]
 			s := &basePreparation{uid: r.UID}
-			observed, shutdown := 0, 0
+			observed, shutdown, captured := 0, 0, 0
 			exec := func(ctx context.Context, name, uid string, script []byte) ([]byte, error) {
 				if ctx.Err() != nil || name != spec.Name || uid != r.UID {
 					t.Fatal("invalid recovery target/context", name, uid, ctx.Err())
@@ -111,6 +111,9 @@ func TestExpiredBaseRecoveryObservesBeforeTimeoutWithoutReplayingPreparation(t *
 					t.Fatal("recovery command must be bounded")
 				}
 				switch string(script) {
+				case "sudo -n tail -c 16384 /var/log/pulse-tart-base.log\n":
+					captured++
+					return []byte("error: fixture preparation failure\n"), nil
 				case "expected='15.7.7'\n" + observeMacBase + observeImageVersion:
 					observed++
 					if result == "unreachable" {
@@ -137,6 +140,15 @@ func TestExpiredBaseRecoveryObservesBeforeTimeoutWithoutReplayingPreparation(t *
 			b.monitorBase(spec.Name, r, s, "15.7.7", r.Created.Add(b.timeout), exec)
 			if observed != 1 || !s.done {
 				t.Fatal("expired recovery did not perform exactly one observation", observed, s)
+			}
+			if (captured == 1) != (result != "ready") {
+				t.Fatal("failure evidence capture count", result, captured)
+			}
+			if result != "ready" {
+				data, err := os.ReadFile(b.artifact(spec.Name, "preparation.log"))
+				if err != nil || !strings.Contains(string(data), "fixture preparation failure") {
+					t.Fatal("failure evidence not retained", err)
+				}
 			}
 			if result == "ready" {
 				if shutdown != 1 || s.err != nil || !r.Delivered {
@@ -199,6 +211,8 @@ func TestLinuxBaseRecoveryObservesServiceWithoutReplayingBuild(t *testing.T) {
 					t.Fatal("wrong recovery identity")
 				}
 				switch string(script) {
+				case "sudo -n tail -c 16384 /var/log/pulse-tart-build.log\n":
+					return []byte("error: fixture Linux preparation failure\n"), nil
 				case "expected='24.04'\n" + observeLinuxBase + observeImageVersion:
 					observed++
 					return []byte("PULSE_BASE_OBSERVATION 00000000-0000-0000-0000-000000000001 " + state + " 100\nPULSE_C2J 123abcd v1\n"), nil

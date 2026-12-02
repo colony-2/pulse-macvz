@@ -13,7 +13,8 @@ import (
 )
 
 // The ledger outlives VM deletion and controller restart. A failed replacement
-// cannot obtain a fresh retry budget by losing its pulse.json.
+// cannot obtain a fresh retry budget by losing its pulse.json. A new explicit
+// image-build invocation resets counters through BeginPreparationAttempt.
 type preparationRetries struct {
 	Count   int       `json:"count"`
 	UID     string    `json:"uid"`
@@ -26,6 +27,18 @@ type preparationProperties struct {
 	Pair  json.RawMessage                          `json:"pair"`
 	Image *struct{ Name, UID, Phase, Kind string } `json:"image"`
 	Slot  *struct{ Name, UID, Phase string }       `json:"slot"`
+}
+
+// BeginPreparationAttempt grants a fresh bounded budget to an explicit image
+// builder. Call once before its reconcile loop, never from background recovery.
+// The client already holds the owner lock; only retry counters are cleared.
+// VM identities, completed sources, failure evidence and other owners are retained.
+func (b *Client) BeginPreparationAttempt(ctx context.Context) error {
+	if err := b.mu.LockContext(ctx); err != nil {
+		return err
+	}
+	defer b.mu.Unlock()
+	return b.clearPreparationRetries()
 }
 
 func (b *Client) preparationIdentity(name, uid string) (preparationProperties, error) {

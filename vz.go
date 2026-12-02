@@ -26,6 +26,7 @@ func NewVZ(c Config, options VZConfig) (*Runtime, error) {
 
 // NewVZImageBuilder prepares only cold base images under an independent owner.
 // Callers publish a validated generation explicitly; this never drains a server.
+// Each builder starts a fresh bounded preparation retry budget for that owner.
 func NewVZImageBuilder(c Config, options VZConfig) (*Runtime, error) {
 	return newVZ(c, options, true)
 }
@@ -69,6 +70,12 @@ func newVZ(c Config, options VZConfig, builder bool) (*Runtime, error) {
 		}
 	}
 	settings := config.Settings{Config: c, OnDemand: !builder, ImagesOnly: builder, Kind: "vz", Endpoint: options.Home, Worker: "local", DockerEndpoint: options.DockerEndpoint}
+	if builder {
+		if err := b.BeginPreparationAttempt(context.Background()); err != nil {
+			b.Close()
+			return nil, err
+		}
+	}
 	store, err := engine.OpenVMStore(c.StateDir, settings.Scope(), b)
 	if err != nil {
 		b.Close()

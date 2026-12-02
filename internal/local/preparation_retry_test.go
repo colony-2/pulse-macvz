@@ -73,6 +73,69 @@ func TestPreparationRetryBudgetSurvivesDeletionAndRestart(t *testing.T) {
 		}
 	}
 }
+
+func TestExplicitPreparationAttemptRenewsOnlyRetryBudget(t *testing.T) {
+	b, m, _ := fixture(t)
+	preparedFixture(t, b, m, "ready-base", "ready-uid", "ready")
+	readyBefore, err := os.ReadFile(b.artifact("ready-base", "json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreign := filepath.Join(b.cfg.Home, ".pulse", "other-owner", "preparation-retries", "base.json")
+	if err := os.MkdirAll(filepath.Dir(foreign), 0700); err != nil {
+		t.Fatal(err)
+	}
+	foreignData := []byte(`{"count":2,"uid":"foreign"}`)
+	if err := os.WriteFile(foreign, foreignData, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for attempt := 0; attempt < 2; attempt++ {
+		if attempt == 1 {
+			b = reopenProperties(t, b, m, "")
+			if pending, err := b.RetryPreparation(t.Context(), "base", "old-three"); err != nil || pending {
+				t.Fatal("reopening reset budget", pending, err)
+			}
+			if err := b.BeginPreparationAttempt(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			for _, progress := range b.PreparationProgress().VMs {
+				if progress.RetryAttempt != 0 {
+					t.Fatal("old attempt still displayed", progress)
+				}
+			}
+			// Prior failure evidence remains available after the explicit reset.
+			for _, suffix := range []string{".json", ".events"} {
+				if _, err := os.Stat(filepath.Join(b.dir, "preparation-retries", "old-one"+suffix)); err != nil {
+					t.Fatal("lost evidence", err)
+				}
+			}
+		}
+		prefix := "old-"
+		if attempt == 1 {
+			prefix = "new-"
+		}
+		for n, short := range []string{"one", "two", "three"} {
+			uid := prefix + short
+			preparedFixture(t, b, m, "base", uid, "failed")
+			// JSON-looking guest output must not be mistaken for a retry counter.
+			if err := os.WriteFile(b.artifact("base", "events"), []byte(`{"count":99}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			pending, err := b.RetryPreparation(t.Context(), "base", uid)
+			if err != nil || pending != (n < 2) {
+				t.Fatalf("attempt=%d replacement=%d pending=%v err=%v", attempt, n, pending, err)
+			}
+		}
+	}
+	readyAfter, err := os.ReadFile(b.artifact("ready-base", "json"))
+	if err != nil || string(readyBefore) != string(readyAfter) {
+		t.Fatal("completed base changed", err)
+	}
+	data, err := os.ReadFile(foreign)
+	if err != nil || string(data) != string(foreignData) {
+		t.Fatal("other owner changed", err)
+	}
+}
 func TestPreparationRetryRejectsAcceptedAndUncertainIdentity(t *testing.T) {
 	for _, which := range []string{"job", "pair", "foreign", "uid", "quarantine", "ready"} {
 		t.Run(which, func(t *testing.T) {
@@ -92,6 +155,9 @@ func TestPreparationRetryRejectsAcceptedAndUncertainIdentity(t *testing.T) {
 				p["image"].(map[string]any)["phase"] = which
 			}
 			b.properties["base"], _ = json.Marshal(p)
+			if err := b.BeginPreparationAttempt(t.Context()); err != nil {
+				t.Fatal(err)
+			}
 			pending, err := b.RetryPreparation(t.Context(), "base", uid)
 			if pending || (which != "ready" && err == nil) {
 				t.Fatal("unsafe retry", pending, err)

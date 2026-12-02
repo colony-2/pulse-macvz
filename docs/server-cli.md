@@ -208,8 +208,33 @@ with the server up or down, save settings on success, and preserve accepted jobs
 They do not inherit unsaved options from a running server. Use the same owner,
 VM home and configuration file. Collector credentials are unnecessary for builds.
 
+Rerunning `setup` or `upgrade` explicitly means **try again**: each invocation
+grants up to two replacements per failed preparation VM. Completed bases and
+registry downloads are reused, and failure diagnostics are retained. The budget
+does not reset during the command's reconcile loop, so a persistent failure ends
+that invocation instead of rebuilding forever. Ordinary provider restarts and
+background recovery do not grant a new preparation budget. No retry flag or
+manual deletion of internal files is needed.
+
+On failure, setup/upgrade prints evidence for every unfinished image: startup
+delivery stage/cause and attempts, replacement count, runner exit status, bounded
+runner/guest log tails, and available DHCP/ARP observations. Runner exit zero is
+explicitly distinguished from successful guest preparation. Failed progress rows
+retain their last observed stage and cause. The complete bounded report is saved
+privately under `<vm-home>/images/<owner>/diagnostics/` and its exact path is
+printed. Reports exclude native specs, credentials and accepted-job metadata;
+guest log output is retained as diagnostic evidence. Guest service failure logs
+are collected before replacing a builder and retained with its retry evidence.
+
+Cold-image validation requires a c2j executable with `run with-lease --health-port`.
+The default `--c2j-version latest` selects the latest GitHub release, not the main
+branch. As of November 29, 2026, release `v0.0.125` resolves to `69c9d62` and lacks
+this flag; use `--c2j-version main` (qualified at `5e673c7`) or an explicit
+health-capable revision. Changing the selector after failed validation starts a
+new candidate using the existing registry cache; no pool deletion is needed.
+
 ```sh
-pulse-macvz upgrade --c2j-version latest --timeout 2h
+pulse-macvz upgrade --c2j-version main --timeout 2h
 pulse-macvz clean --dry-run
 pulse-macvz clean
 # Optional removal of inactive compressed download cache/partials:
